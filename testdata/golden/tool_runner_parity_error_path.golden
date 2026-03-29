@@ -1,0 +1,24 @@
+{
+  "cassette": {
+    "has_error_tool_result": true,
+    "interactions": 3,
+    "stop_reasons": [
+      "tool_use",
+      "tool_use",
+      "end_turn"
+    ],
+    "tool_use_count": 2
+  },
+  "run_to_completion_error": "tool_execution:Unexpected error, try again",
+  "streaming_error": "tool_execution:Unexpected error, try again",
+  "success_replay": [
+    {
+      "call_id": "call_1",
+      "iteration": 0,
+      "result": {
+        "assistant_text": "The current weather in San Francisco is sunny with a temperature of 68°F."
+      },
+      "tool_name": "get_weather"
+    }
+  ]
+}

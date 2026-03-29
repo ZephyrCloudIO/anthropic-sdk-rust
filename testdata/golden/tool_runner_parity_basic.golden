@@ -1,0 +1,28 @@
+{
+  "cassette": {
+    "has_error_tool_result": false,
+    "interactions": 2,
+    "stop_reasons": [
+      "tool_use",
+      "end_turn"
+    ],
+    "tool_use_count": 1
+  },
+  "run_to_completion": [
+    {
+      "call_id": "call_1",
+      "iteration": 0,
+      "result": {
+        "assistant_text": "The current temperature in San Francisco is 68 degrees Fahrenheit."
+      },
+      "tool_name": "get_weather"
+    }
+  ],
+  "streaming": {
+    "event_count": 2,
+    "iteration_complete": [
+      0
+    ],
+    "max_iterations_reached": false
+  }
+}

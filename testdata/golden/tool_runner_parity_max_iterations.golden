@@ -1,0 +1,35 @@
+{
+  "cassette": {
+    "interactions": 2,
+    "stop_reasons": [
+      "tool_use",
+      "tool_use"
+    ],
+    "tool_use_count": 2
+  },
+  "run_to_completion": [
+    {
+      "call_id": "step_1",
+      "iteration": 0,
+      "result": {
+        "city": "San Francisco"
+      },
+      "tool_name": "get_weather"
+    },
+    {
+      "call_id": "step_2",
+      "iteration": 1,
+      "result": {
+        "city": "New York"
+      },
+      "tool_name": "get_weather"
+    }
+  ],
+  "streaming": {
+    "iteration_complete": [
+      0,
+      1
+    ],
+    "max_iterations_reached": 1
+  }
+}

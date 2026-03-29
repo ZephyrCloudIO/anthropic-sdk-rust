@@ -1,0 +1,41 @@
+{
+  "cassette": {
+    "interactions": 4,
+    "stop_reasons": [
+      "tool_use",
+      "tool_use",
+      "tool_use",
+      "end_turn"
+    ],
+    "tool_use_count": 3
+  },
+  "runner": {
+    "max_active_calls": 3,
+    "outputs": [
+      {
+        "call_id": "sf",
+        "iteration": 0,
+        "result": {
+          "city": "San Francisco"
+        },
+        "tool_name": "get_weather"
+      },
+      {
+        "call_id": "ny",
+        "iteration": 0,
+        "result": {
+          "city": "New York"
+        },
+        "tool_name": "get_weather"
+      },
+      {
+        "call_id": "ldn",
+        "iteration": 0,
+        "result": {
+          "city": "London"
+        },
+        "tool_name": "get_weather"
+      }
+    ]
+  }
+}

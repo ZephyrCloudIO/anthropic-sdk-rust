@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target/
+
+# Editor/IDE artifacts
+.idea/
+.vscode/
+
+# Logs and temp files
+*.log
+.tmp/
+.cache/
