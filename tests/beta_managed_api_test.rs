@@ -3,8 +3,9 @@ use std::time::Duration;
 use anthropic_sdk::client::ClientError;
 use anthropic_sdk::types::beta::{
     BetaCursorListParams, BetaFeature, BetaManagedAgentsFileResourceParams,
-    BetaMemoryStoreMemoryParams, BetaMemoryStoreNewParams, BetaPageResponse, BetaUserProfile,
-    BetaUserProfileParams,
+    BetaManagedAgentsSendSessionEvents, BetaManagedAgentsSessionEventUnion,
+    BetaManagedAgentsStreamSessionEventsUnion, BetaMemoryStoreMemoryParams,
+    BetaMemoryStoreNewParams, BetaPageResponse, BetaUserProfile, BetaUserProfileParams,
 };
 use anthropic_sdk::types::message::{
     JsonOutputFormat, Message, MessageInput, MessageRequest, OutputConfig, Role, TokenTaskBudget,
@@ -12,6 +13,7 @@ use anthropic_sdk::types::message::{
 use anthropic_sdk::types::model::Model;
 use anthropic_sdk::types::shared::{RefusalStopDetails, RefusalStopDetailsCategory};
 use anthropic_sdk::Client;
+use futures::StreamExt;
 use serde_json::{json, Value};
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -94,6 +96,123 @@ async fn agents_list_encodes_cursor_query_params() {
         .list_with_params(&params, &no_betas)
         .await
         .expect("agents list should succeed");
+}
+
+#[tokio::test]
+async fn session_events_list_send_and_stream_have_typed_surfaces() {
+    let server = MockServer::start().await;
+    let client = build_client(&server);
+    let no_betas: [&str; 0] = [];
+
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions/session_123/events"))
+        .and(query_param("beta", "true"))
+        .and(query_param("limit", "1"))
+        .and(header("anthropic-beta", "managed-agents-2026-04-01"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "id": "event_1",
+                "type": "agent.message",
+                "processed_at": "2026-04-23T12:00:00Z",
+                "content": [{"type": "text", "text": "hello"}],
+                "extra_field": "preserved"
+            }],
+            "has_more": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let page: BetaPageResponse<BetaManagedAgentsSessionEventUnion> = client
+        .beta
+        .sessions
+        .events
+        .list_typed(
+            "session_123",
+            &BetaCursorListParams::new().with_limit(1),
+            &no_betas,
+        )
+        .await
+        .expect("session events list should succeed");
+
+    assert_eq!(page.data[0].id.as_deref(), Some("event_1"));
+    assert_eq!(page.data[0].kind.as_deref(), Some("agent.message"));
+    assert_eq!(
+        page.data[0].content.as_ref().and_then(|value| value.get(0)),
+        Some(&json!({"type": "text", "text": "hello"}))
+    );
+    assert_eq!(
+        page.data[0].extra.get("extra_field"),
+        Some(&json!("preserved"))
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions/session_123/events"))
+        .and(query_param("beta", "true"))
+        .and(header("anthropic-beta", "managed-agents-2026-04-01"))
+        .and(body_json(json!({
+            "events": [{
+                "type": "user.interrupt"
+            }]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "id": "event_2",
+                "type": "user.interrupt",
+                "processed_at": "2026-04-23T12:01:00Z"
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let sent: BetaManagedAgentsSendSessionEvents = client
+        .beta
+        .sessions
+        .events
+        .send_typed(
+            "session_123",
+            &json!({"events": [{"type": "user.interrupt"}]}),
+            &no_betas,
+        )
+        .await
+        .expect("session events send should succeed");
+
+    assert_eq!(sent.data[0].id.as_deref(), Some("event_2"));
+    assert_eq!(sent.data[0].kind.as_deref(), Some("user.interrupt"));
+
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions/session_123/events/stream"))
+        .and(query_param("beta", "true"))
+        .and(header("anthropic-beta", "managed-agents-2026-04-01"))
+        .and(header("accept", "text/event-stream"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "event: session.status_running\n\
+                     data: {\"id\":\"event_3\",\"type\":\"session.status_running\",\"processed_at\":\"2026-04-23T12:02:00Z\"}\n\n",
+                ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut stream = client
+        .beta
+        .sessions
+        .events
+        .stream_typed("session_123", &no_betas)
+        .await
+        .expect("session event stream should start");
+    let event: BetaManagedAgentsStreamSessionEventsUnion = stream
+        .next()
+        .await
+        .expect("stream should yield an event")
+        .expect("event should deserialize");
+
+    assert_eq!(event.id.as_deref(), Some("event_3"));
+    assert_eq!(event.kind.as_deref(), Some("session.status_running"));
 }
 
 #[tokio::test]

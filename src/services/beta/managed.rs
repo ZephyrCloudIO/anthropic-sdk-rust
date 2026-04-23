@@ -13,11 +13,12 @@ use crate::streaming::{get_decoder_factory, SseAdapter};
 use crate::types::beta::{
     BetaCursorListParams, BetaDeletedResource, BetaEnvironment, BetaManagedAgentsAgent,
     BetaManagedAgentsCredential, BetaManagedAgentsMemory, BetaManagedAgentsMemoryStore,
-    BetaManagedAgentsMemoryVersion, BetaManagedAgentsResource, BetaManagedAgentsSession,
-    BetaManagedAgentsVault, BetaMemoryListParams, BetaMemoryStoreMemoryParams,
-    BetaMemoryStoreNewParams, BetaMemoryStoreUpdateParams, BetaMemoryVersionListParams,
-    BetaNamedResourceParams, BetaPageResponse, BetaQueryParams, BetaUserProfile,
-    BetaUserProfileEnrollmentUrl, BetaUserProfileParams,
+    BetaManagedAgentsMemoryVersion, BetaManagedAgentsResource, BetaManagedAgentsSendSessionEvents,
+    BetaManagedAgentsSession, BetaManagedAgentsSessionEventUnion,
+    BetaManagedAgentsStreamSessionEventsUnion, BetaManagedAgentsVault, BetaMemoryListParams,
+    BetaMemoryStoreMemoryParams, BetaMemoryStoreNewParams, BetaMemoryStoreUpdateParams,
+    BetaMemoryVersionListParams, BetaNamedResourceParams, BetaPageResponse, BetaQueryParams,
+    BetaUserProfile, BetaUserProfileEnrollmentUrl, BetaUserProfileParams,
 };
 
 pub const MANAGED_AGENTS_BETA_HEADER: &str = "managed-agents-2026-04-01";
@@ -1120,6 +1121,15 @@ impl BetaSessionEventService {
         .await
     }
 
+    pub async fn list_typed(
+        &self,
+        session_id: impl AsRef<str>,
+        params: &impl BetaQueryParams,
+        betas: &[impl AsRef<str>],
+    ) -> Result<BetaPageResponse<BetaManagedAgentsSessionEventUnion>> {
+        self.list(session_id, params, betas).await
+    }
+
     pub async fn send<B, T>(
         &self,
         session_id: impl AsRef<str>,
@@ -1141,6 +1151,18 @@ impl BetaSessionEventService {
         .await
     }
 
+    pub async fn send_typed<B>(
+        &self,
+        session_id: impl AsRef<str>,
+        params: &B,
+        betas: &[impl AsRef<str>],
+    ) -> Result<BetaManagedAgentsSendSessionEvents>
+    where
+        B: Serialize + ?Sized,
+    {
+        self.send(session_id, params, betas).await
+    }
+
     pub async fn stream(
         &self,
         session_id: impl AsRef<str>,
@@ -1148,6 +1170,38 @@ impl BetaSessionEventService {
     ) -> Result<
         Pin<Box<dyn Stream<Item = std::result::Result<Value, crate::streaming::SseError>> + Send>>,
     > {
+        self.stream_as(session_id, betas).await
+    }
+
+    pub async fn stream_typed(
+        &self,
+        session_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+    ) -> Result<
+        Pin<
+            Box<
+                dyn Stream<
+                        Item = std::result::Result<
+                            BetaManagedAgentsStreamSessionEventsUnion,
+                            crate::streaming::SseError,
+                        >,
+                    > + Send,
+            >,
+        >,
+    > {
+        self.stream_as(session_id, betas).await
+    }
+
+    async fn stream_as<T>(
+        &self,
+        session_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+    ) -> Result<
+        Pin<Box<dyn Stream<Item = std::result::Result<T, crate::streaming::SseError>> + Send>>,
+    >
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
         require_id("session_id", session_id.as_ref())?;
         let path = format!("v1/sessions/{}/events/stream", session_id.as_ref());
         let response = self
@@ -1170,13 +1224,13 @@ impl BetaSessionEventService {
         if let Some(factory) = get_decoder_factory(&content_type) {
             let stream = factory(response).map(|item| {
                 item.and_then(|data| {
-                    serde_json::from_str(&data).map_err(crate::streaming::SseError::Json)
+                    serde_json::from_str::<T>(&data).map_err(crate::streaming::SseError::Json)
                 })
             });
             return Ok(Box::pin(stream));
         }
         let line_stream = BytesToLines::new(response.bytes_stream());
-        Ok(Box::pin(SseAdapter::new(line_stream).into_json::<Value>()))
+        Ok(Box::pin(SseAdapter::new(line_stream).into_json::<T>()))
     }
 }
 
