@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use super::beta_options;
+use super::{beta_options, merge_options};
 use crate::client::{ClientInner, RequestOptions, Result};
 use crate::pagination::page::{ListParams, PageError};
 use crate::pagination::{Page, PageFetcher, PageItemStream};
@@ -89,13 +89,27 @@ impl BetaModelService {
     where
         T: DeserializeOwned,
     {
+        self.get_with_options(model_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn get_with_options<T>(
+        &self,
+        model_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/models/{}", model_id.as_ref());
+        let options = merge_options(beta_options(betas, None)?, extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,
                 &path,
                 None,
-                beta_options(betas, None)?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -108,6 +122,18 @@ impl BetaModelService {
         self.list_with_params(&ListParams::new(), betas).await
     }
 
+    pub async fn list_with_options<T>(
+        &self,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        self.list_with_params_and_options(&ListParams::new(), betas, extra_options)
+            .await
+    }
+
     pub async fn list_with_params<T>(
         &self,
         params: &ListParams,
@@ -116,12 +142,26 @@ impl BetaModelService {
     where
         T: DeserializeOwned,
     {
+        self.list_with_params_and_options(params, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn list_with_params_and_options<T>(
+        &self,
+        params: &ListParams,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let options = merge_options(list_options(params, betas)?, extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,
                 MODELS_LIST_PATH,
                 None,
-                list_options(params, betas)?,
+                options,
                 Some("application/json"),
             )
             .await

@@ -1,10 +1,25 @@
-use anthropic_sdk::tool_runner::{new_tool, BetaToolRunner, ToolCall, ToolError};
+use anthropic_sdk::tool_runner::{BetaToolRunnerBuilder, DynamicTool, ToolError};
 use anthropic_sdk::util::new_tool_schema;
+use anthropic_sdk::Client;
 use serde_json::json;
+use std::sync::Arc;
+
+fn has_api_key() -> bool {
+    std::env::var("ANTHROPIC_API_KEY")
+        .ok()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sum_tool = new_tool(
+    if !has_api_key() {
+        println!("Set ANTHROPIC_API_KEY to run this example.");
+        println!("Example: export ANTHROPIC_API_KEY=your-key");
+        return Ok(());
+    }
+
+    let sum_tool = DynamicTool::new(
         "sum",
         "Add two numbers",
         new_tool_schema(
@@ -15,40 +30,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             &["a", "b"],
         ),
-        |input| async move {
-            let a = input
-                .get("a")
-                .and_then(serde_json::Value::as_f64)
-                .ok_or_else(|| ToolError::InvalidInput("missing numeric field 'a'".to_string()))?;
-            let b = input
-                .get("b")
-                .and_then(serde_json::Value::as_f64)
-                .ok_or_else(|| ToolError::InvalidInput("missing numeric field 'b'".to_string()))?;
-            Ok(json!({"sum": a + b}))
-        },
+        Arc::new(|input| {
+            Box::pin(async move {
+                let a = input
+                    .get("a")
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or_else(|| {
+                        ToolError::InvalidInput("missing numeric field 'a'".to_string())
+                    })?;
+                let b = input
+                    .get("b")
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or_else(|| {
+                        ToolError::InvalidInput("missing numeric field 'b'".to_string())
+                    })?;
+                Ok(json!({"sum": a + b}))
+            })
+        }),
     );
 
-    let runner = BetaToolRunner::new(vec![sum_tool]).with_max_iterations(4);
-    let planned_calls = vec![vec![
-        ToolCall {
-            id: "call-1".to_string(),
-            name: "sum".to_string(),
-            input: json!({"a": 2, "b": 3}),
-        },
-        ToolCall {
-            id: "call-2".to_string(),
-            name: "sum".to_string(),
-            input: json!({"a": 10, "b": 4.5}),
-        },
-    ]];
+    let client = Client::builder().build();
+    let mut runner = BetaToolRunnerBuilder::new(client, "claude-sonnet-4-5", 1024)
+        .tool(Box::new(sum_tool))
+        .max_iterations(4)
+        .messages(vec![json!({
+            "role": "user",
+            "content": "What is the sum of 2+3 and 10+4.5? Use the sum tool for each calculation."
+        })])
+        .build();
 
-    let outputs = runner.run_to_completion(planned_calls).await?;
-    for output in outputs {
-        println!(
-            "iteration={} call={} tool={} result={}",
-            output.iteration, output.call_id, output.tool_name, output.result
-        );
-    }
+    let final_message = runner.run_to_completion().await?;
+    println!(
+        "Final message: {}",
+        serde_json::to_string_pretty(&final_message)?
+    );
 
     Ok(())
 }

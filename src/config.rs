@@ -8,9 +8,10 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub const DEFAULT_MAX_RETRIES: u32 = 2;
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_TIMEOUT: Duration = Duration::ZERO; // No default timeout, matching Go SDK
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ConfigError {
     InvalidHeaderName(reqwest::header::InvalidHeaderName),
     InvalidHeaderValue(reqwest::header::InvalidHeaderValue),

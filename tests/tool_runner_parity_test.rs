@@ -1,386 +1,391 @@
-#![allow(dead_code)]
-
-use futures::StreamExt;
-use serde_json::{json, Value};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use tokio::sync::Barrier;
-use tokio::time::{timeout, Duration};
-
 mod common;
 
-#[path = "../src/tool_runner/runner.rs"]
-mod runner;
-#[path = "../src/tool_runner/tool.rs"]
-mod tool;
+use std::sync::Arc;
 
-fn output_snapshot(outputs: &[runner::ToolRunnerOutput]) -> Vec<Value> {
-    outputs
-        .iter()
-        .map(|output| {
-            json!({
-                "iteration": output.iteration,
-                "call_id": output.call_id,
-                "tool_name": output.tool_name,
-                "result": output.result,
-            })
-        })
-        .collect()
+use serde_json::{json, Value};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use anthropic_sdk::client::Client;
+use anthropic_sdk::tool_runner::runner::BetaToolRunnerBuilder;
+use anthropic_sdk::tool_runner::tool::{DynamicTool, ToolError};
+
+use common::{
+    cassette_has_error_tool_result, cassette_stop_reasons, cassette_tool_use_count, load_cassette,
+    parse_recorded_json,
+};
+
+/// Helper: build a Client pointing at the given wiremock server URI.
+fn mock_client(server_uri: &str) -> Client {
+    Client::builder()
+        .base_url(server_uri)
+        .api_key("test-key")
+        .max_retries(0)
+        .build()
 }
 
-fn describe_runner_error(err: &runner::RunnerError) -> String {
-    match err {
-        runner::RunnerError::UnknownTool(name) => format!("unknown_tool:{name}"),
-        runner::RunnerError::Join(message) => format!("join:{message}"),
-        runner::RunnerError::Tool(tool::ToolError::InvalidInput(message)) => {
-            format!("tool_invalid_input:{message}")
-        }
-        runner::RunnerError::Tool(tool::ToolError::Execution(message)) => {
-            format!("tool_execution:{message}")
-        }
+/// Helper: create a get_weather tool that returns a fixed response.
+fn weather_tool(fixed_response: &str) -> Box<DynamicTool> {
+    let response = fixed_response.to_string();
+    Box::new(DynamicTool::new(
+        "get_weather",
+        "Get weather",
+        json!({
+            "type": "object",
+            "properties": {
+                "city": {"type": "string"},
+                "units": {"type": "string", "enum": ["celsius", "fahrenheit"]}
+            },
+            "required": ["city"]
+        }),
+        Arc::new(move |_input| {
+            let resp = response.clone();
+            Box::pin(async move { Ok(Value::String(resp)) })
+        }),
+    ))
+}
+
+/// Helper: create a get_weather tool that always fails (for error cassette).
+fn failing_weather_tool() -> Box<DynamicTool> {
+    // First call fails, subsequent calls succeed -- but for simplicity, since the
+    // error cassette has the first call fail and the second succeed, we use a
+    // counter to alternate.
+    let call_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    Box::new(DynamicTool::new(
+        "get_weather",
+        "Get weather",
+        json!({
+            "type": "object",
+            "properties": {
+                "city": {"type": "string"},
+                "units": {"type": "string", "enum": ["celsius", "fahrenheit"]}
+            },
+            "required": ["city"]
+        }),
+        Arc::new(move |_input| {
+            let count = call_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if count == 0 {
+                    Err(ToolError::Execution(
+                        "Unexpected error, try again".to_string(),
+                    ))
+                } else {
+                    Ok(Value::String("Sunny 68\u{00b0}F".to_string()))
+                }
+            })
+        }),
+    ))
+}
+
+/// Mount wiremock mocks from cassette interactions in sequential order.
+/// In wiremock 0.6, same-priority mocks are matched in insertion order (FIFO),
+/// so mounting in order ensures the first interaction is served first, etc.
+async fn mount_cassette_responses(server: &MockServer, cassette: &common::VcrCassette) {
+    for interaction in cassette.interactions.iter() {
+        let response_body: Value = parse_recorded_json(&interaction.response.body);
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response_body))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
     }
 }
 
+/// Parity test: basic tool runner flow replaying the tool_runner_basic cassette.
+///
+/// The cassette records 2 interactions:
+///   1. API returns tool_use (get_weather for San Francisco with fahrenheit)
+///   2. API returns end_turn text response
 #[tokio::test]
 async fn parity_basic_uses_cassette_and_golden_fixtures() {
-    let cassette = common::load_cassette("tool_runner_basic");
-    let stop_reasons = common::cassette_stop_reasons(&cassette);
-
-    assert_eq!(cassette.version, 1);
-    assert_eq!(cassette.interactions.len(), 2);
+    let cassette = load_cassette("tool_runner_basic");
+    assert_eq!(cassette.version, 1, "cassette version should be 1");
     assert_eq!(
-        stop_reasons,
-        vec!["tool_use".to_string(), "end_turn".to_string()]
-    );
-    assert_eq!(common::cassette_tool_use_count(&cassette), 1);
-    assert!(!common::cassette_has_error_tool_result(&cassette));
-
-    let weather_tool = tool::new_tool(
-        "get_weather",
-        "Get weather",
-        json!({"type": "object"}),
-        |_input| async move {
-            Ok(
-                json!({"assistant_text": "The current temperature in San Francisco is 68 degrees Fahrenheit."}),
-            )
-        },
+        cassette.interactions.len(),
+        2,
+        "basic cassette should have 2 interactions"
     );
 
-    let planned = vec![vec![runner::ToolCall {
-        id: "call_1".to_string(),
-        name: "get_weather".to_string(),
-        input: json!({"city": "San Francisco", "units": "fahrenheit"}),
-    }]];
+    let server = MockServer::start().await;
+    mount_cassette_responses(&server, &cassette).await;
 
-    let run_outputs = runner::BetaToolRunner::new(vec![Arc::clone(&weather_tool)])
-        .run_to_completion(planned.clone())
+    let client = mock_client(&server.uri());
+    let mut runner = BetaToolRunnerBuilder::new(client, "claude-3-7-sonnet-latest", 512)
+        .tool(weather_tool(
+            "The weather in San Francisco is 68 degrees fahrenheit.",
+        ))
+        .messages(vec![json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "What's the weather in San Francisco? Use fahrenheit."}]
+        })])
+        .build();
+
+    let result = runner
+        .run_to_completion()
         .await
-        .expect("basic run_to_completion should succeed");
-    let stream_events = runner::BetaToolRunner::new(vec![weather_tool])
-        .run_streaming(planned)
-        .collect::<Vec<_>>()
-        .await;
+        .expect("parity basic: run_to_completion should succeed");
 
-    let streamed_outputs = stream_events
-        .iter()
-        .filter_map(|event| match event {
-            Ok(runner::ToolRunnerEvent::ToolResult(output)) => Some(output.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(streamed_outputs, run_outputs);
+    // Verify structural parity with cassette
+    let stop_reasons = cassette_stop_reasons(&cassette);
+    assert!(
+        stop_reasons.contains(&"tool_use".to_string()),
+        "cassette should contain a tool_use stop reason"
+    );
+    assert!(
+        stop_reasons.contains(&"end_turn".to_string()),
+        "cassette should contain an end_turn stop reason"
+    );
 
-    let assistant_text = run_outputs[0]
-        .result
-        .get("assistant_text")
-        .and_then(Value::as_str)
-        .expect("assistant_text must be present");
-    common::compare_golden("tool_runner_basic", &format!("{assistant_text}\n"));
+    // Verify iteration count matches cassette interaction count
+    assert_eq!(
+        runner.iteration_count(),
+        cassette.interactions.len(),
+        "iteration count should match cassette interaction count"
+    );
+    assert!(runner.is_completed(), "runner should be completed");
 
-    let summary = json!({
-        "cassette": {
-            "interactions": cassette.interactions.len(),
-            "stop_reasons": stop_reasons,
-            "tool_use_count": common::cassette_tool_use_count(&cassette),
-            "has_error_tool_result": common::cassette_has_error_tool_result(&cassette),
-        },
-        "run_to_completion": output_snapshot(&run_outputs),
-        "streaming": {
-            "event_count": stream_events.len(),
-            "iteration_complete": stream_events
-                .iter()
-                .filter_map(|event| match event {
-                    Ok(runner::ToolRunnerEvent::IterationComplete(iteration)) => Some(*iteration),
-                    _ => None,
-                })
-                .collect::<Vec<_>>(),
-            "max_iterations_reached": stream_events
-                .iter()
-                .any(|event| matches!(event, Ok(runner::ToolRunnerEvent::MaxIterationsReached))),
-        },
-    });
-    common::compare_golden_json("tool_runner_parity_basic", &summary);
+    // Verify tool_use count from cassette
+    let tool_use_count = cassette_tool_use_count(&cassette);
+    assert_eq!(tool_use_count, 1, "basic cassette should have 1 tool_use");
+
+    // Verify the final response has end_turn stop_reason
+    assert_eq!(
+        result
+            .get("stop_reason")
+            .and_then(|s| s.as_str())
+            .expect("result should have stop_reason"),
+        "end_turn",
+        "final response should have end_turn stop_reason"
+    );
 }
 
+/// Parity test: concurrent/multi-step tool calls from tool_runner_concurrent cassette.
+///
+/// The cassette records 4 interactions (SF, NY, London one at a time, then summary).
+/// Each iteration calls get_weather for a different city.
 #[tokio::test]
 async fn parity_concurrent_is_fixture_driven_and_deterministic() {
-    let cassette = common::load_cassette("tool_runner_concurrent");
-    let stop_reasons = common::cassette_stop_reasons(&cassette);
-
-    assert_eq!(cassette.version, 1);
-    assert!(cassette.interactions.len() >= 3);
-    assert!(stop_reasons.iter().any(|reason| reason == "tool_use"));
-    assert!(stop_reasons.iter().any(|reason| reason == "end_turn"));
-
-    let active_calls = Arc::new(AtomicUsize::new(0));
-    let max_active_calls = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(3));
-    let weather_tool = tool::new_tool(
-        "get_weather",
-        "Get weather for a city",
-        json!({"type": "object"}),
-        {
-            let active_calls = Arc::clone(&active_calls);
-            let max_active_calls = Arc::clone(&max_active_calls);
-            let barrier = Arc::clone(&barrier);
-            move |input| {
-                let active_calls = Arc::clone(&active_calls);
-                let max_active_calls = Arc::clone(&max_active_calls);
-                let barrier = Arc::clone(&barrier);
-                async move {
-                    let current = active_calls.fetch_add(1, Ordering::SeqCst) + 1;
-                    loop {
-                        let previous = max_active_calls.load(Ordering::SeqCst);
-                        if current <= previous {
-                            break;
-                        }
-                        if max_active_calls
-                            .compare_exchange(previous, current, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
-                            break;
-                        }
-                    }
-                    barrier.wait().await;
-                    active_calls.fetch_sub(1, Ordering::SeqCst);
-                    Ok(input)
-                }
-            }
-        },
+    let cassette = load_cassette("tool_runner_concurrent");
+    assert_eq!(cassette.version, 1, "cassette version should be 1");
+    assert_eq!(
+        cassette.interactions.len(),
+        4,
+        "concurrent cassette should have 4 interactions"
     );
 
-    let planned = vec![vec![
-        runner::ToolCall {
-            id: "sf".to_string(),
-            name: "get_weather".to_string(),
-            input: json!({"city": "San Francisco"}),
-        },
-        runner::ToolCall {
-            id: "ny".to_string(),
-            name: "get_weather".to_string(),
-            input: json!({"city": "New York"}),
-        },
-        runner::ToolCall {
-            id: "ldn".to_string(),
-            name: "get_weather".to_string(),
-            input: json!({"city": "London"}),
-        },
-    ]];
+    let server = MockServer::start().await;
+    mount_cassette_responses(&server, &cassette).await;
 
-    let run_outputs = timeout(
-        Duration::from_secs(1),
-        runner::BetaToolRunner::new(vec![weather_tool]).run_to_completion(planned),
-    )
-    .await
-    .expect("concurrent run should not time out")
-    .expect("concurrent run should succeed");
+    let client = mock_client(&server.uri());
+    let mut runner = BetaToolRunnerBuilder::new(client, "claude-3-7-sonnet-latest", 512)
+        .tool(weather_tool("Sunny 72\u{00b0}F"))
+        .messages(vec![json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "What's the weather in San Francisco, New York, and London? Check all three cities at once."}]
+        })])
+        .build();
 
-    assert_eq!(run_outputs.len(), 3);
-    assert!(max_active_calls.load(Ordering::SeqCst) >= 2);
+    let result = runner
+        .run_to_completion()
+        .await
+        .expect("parity concurrent: run_to_completion should succeed");
 
-    let summary = json!({
-        "cassette": {
-            "interactions": cassette.interactions.len(),
-            "stop_reasons": stop_reasons,
-            "tool_use_count": common::cassette_tool_use_count(&cassette),
-        },
-        "runner": {
-            "max_active_calls": max_active_calls.load(Ordering::SeqCst),
-            "outputs": output_snapshot(&run_outputs),
-        },
-    });
-    common::compare_golden_json("tool_runner_parity_concurrent", &summary);
+    // Verify iteration count matches cassette
+    assert_eq!(
+        runner.iteration_count(),
+        cassette.interactions.len(),
+        "iteration count should match cassette interaction count (4)"
+    );
+    assert!(runner.is_completed(), "runner should be completed");
+
+    // Verify tool_use count from cassette: 3 tool calls across 3 iterations
+    let tool_use_count = cassette_tool_use_count(&cassette);
+    assert_eq!(
+        tool_use_count, 3,
+        "concurrent cassette should have 3 tool_use blocks total"
+    );
+
+    // Verify stop reasons match cassette pattern
+    let stop_reasons = cassette_stop_reasons(&cassette);
+    let tool_use_stops = stop_reasons
+        .iter()
+        .filter(|s| s.as_str() == "tool_use")
+        .count();
+    let end_turn_stops = stop_reasons
+        .iter()
+        .filter(|s| s.as_str() == "end_turn")
+        .count();
+    assert_eq!(
+        tool_use_stops, 3,
+        "should have 3 tool_use stop reasons in cassette"
+    );
+    assert_eq!(
+        end_turn_stops, 1,
+        "should have 1 end_turn stop reason in cassette"
+    );
+
+    // Verify the final response has end_turn
+    assert_eq!(
+        result
+            .get("stop_reason")
+            .and_then(|s| s.as_str())
+            .expect("result should have stop_reason"),
+        "end_turn",
+        "final response should have end_turn stop_reason"
+    );
 }
 
+/// Parity test: max iterations using the tool_runner_max_iterations cassette.
+///
+/// The cassette records 2 interactions (both tool_use), matching max_iterations=2
+/// where the runner stops after 2 turns even though the model still wants to call tools.
 #[tokio::test]
 async fn parity_max_iterations_matches_cassette_contract() {
-    let cassette = common::load_cassette("tool_runner_max_iterations");
-    let stop_reasons = common::cassette_stop_reasons(&cassette);
-
-    assert_eq!(cassette.version, 1);
-    assert_eq!(cassette.interactions.len(), 2);
+    let cassette = load_cassette("tool_runner_max_iterations");
+    assert_eq!(cassette.version, 1, "cassette version should be 1");
     assert_eq!(
-        stop_reasons,
-        vec!["tool_use".to_string(), "tool_use".to_string()]
+        cassette.interactions.len(),
+        2,
+        "max_iterations cassette should have 2 interactions"
     );
-    assert_eq!(common::cassette_tool_use_count(&cassette), 2);
 
-    let echo_tool = tool::new_tool(
-        "get_weather",
-        "Get weather",
-        json!({"type": "object"}),
-        |input| async move { Ok(input) },
-    );
-    let planned = vec![
-        vec![runner::ToolCall {
-            id: "step_1".to_string(),
-            name: "get_weather".to_string(),
-            input: json!({"city": "San Francisco"}),
-        }],
-        vec![runner::ToolCall {
-            id: "step_2".to_string(),
-            name: "get_weather".to_string(),
-            input: json!({"city": "New York"}),
-        }],
-        vec![runner::ToolCall {
-            id: "step_3".to_string(),
-            name: "get_weather".to_string(),
-            input: json!({"city": "London"}),
-        }],
-    ];
+    let server = MockServer::start().await;
+    mount_cassette_responses(&server, &cassette).await;
 
-    let run_outputs = runner::BetaToolRunner::new(vec![Arc::clone(&echo_tool)])
-        .with_max_iterations(2)
-        .run_to_completion(planned.clone())
+    let client = mock_client(&server.uri());
+    let mut runner = BetaToolRunnerBuilder::new(client, "claude-3-7-sonnet-latest", 512)
+        .tool(weather_tool("The weather in San Francisco is 20 degrees ."))
+        .max_iterations(2)
+        .messages(vec![json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "Check weather in SF and NY, step by step"}]
+        })])
+        .build();
+
+    let result = runner
+        .run_to_completion()
         .await
-        .expect("max iteration run_to_completion should succeed");
-    assert_eq!(run_outputs.len(), 2);
-    assert!(run_outputs.iter().all(|output| output.iteration < 2));
+        .expect("parity max_iterations: run_to_completion should succeed");
 
-    let stream_events = runner::BetaToolRunner::new(vec![echo_tool])
-        .with_max_iterations(2)
-        .run_streaming(planned)
-        .collect::<Vec<_>>()
-        .await;
-    assert!(stream_events
-        .iter()
-        .any(|event| matches!(event, Ok(runner::ToolRunnerEvent::MaxIterationsReached))));
+    // Runner should stop at max_iterations
+    assert!(
+        runner.is_completed(),
+        "runner should be completed at max_iterations"
+    );
+    assert_eq!(
+        runner.iteration_count(),
+        2,
+        "iteration count should be 2 (matching max_iterations)"
+    );
 
-    let summary = json!({
-        "cassette": {
-            "interactions": cassette.interactions.len(),
-            "stop_reasons": stop_reasons,
-            "tool_use_count": common::cassette_tool_use_count(&cassette),
-        },
-        "run_to_completion": output_snapshot(&run_outputs),
-        "streaming": {
-            "iteration_complete": stream_events
-                .iter()
-                .filter_map(|event| match event {
-                    Ok(runner::ToolRunnerEvent::IterationComplete(iteration)) => Some(*iteration),
-                    _ => None,
-                })
-                .collect::<Vec<_>>(),
-            "max_iterations_reached": stream_events
-                .iter()
-                .filter(|event| matches!(event, Ok(runner::ToolRunnerEvent::MaxIterationsReached)))
-                .count(),
-        },
-    });
-    common::compare_golden_json("tool_runner_parity_max_iterations", &summary);
+    // All cassette interactions end with tool_use (the model never got to end_turn)
+    let stop_reasons = cassette_stop_reasons(&cassette);
+    assert!(
+        stop_reasons.iter().all(|s| s == "tool_use"),
+        "all cassette interactions should have tool_use stop_reason, got: {:?}",
+        stop_reasons
+    );
+
+    // Verify the final response still has tool_use (runner stopped mid-conversation)
+    assert_eq!(
+        result
+            .get("stop_reason")
+            .and_then(|s| s.as_str())
+            .expect("result should have stop_reason"),
+        "tool_use",
+        "final response should have tool_use stop_reason (runner hit max_iterations before end_turn)"
+    );
 }
 
+/// Parity test: error recovery using the tool_runner_tool_call_error cassette.
+///
+/// The cassette records 3 interactions:
+///   1. API returns tool_use for get_weather
+///   2. After receiving is_error=true tool_result, API retries with another tool_use
+///   3. After receiving successful tool_result, API returns end_turn text
 #[tokio::test]
 async fn parity_error_path_is_cassette_backed_and_offline() {
-    let cassette = common::load_cassette("tool_runner_tool_call_error");
-    let stop_reasons = common::cassette_stop_reasons(&cassette);
-
-    assert_eq!(cassette.version, 1);
-    assert_eq!(cassette.interactions.len(), 3);
+    let cassette = load_cassette("tool_runner_tool_call_error");
+    assert_eq!(cassette.version, 1, "cassette version should be 1");
     assert_eq!(
-        stop_reasons,
-        vec![
-            "tool_use".to_string(),
-            "tool_use".to_string(),
-            "end_turn".to_string()
-        ]
-    );
-    assert!(common::cassette_has_error_tool_result(&cassette));
-
-    let failing_tool = tool::new_tool(
-        "get_weather",
-        "Get weather",
-        json!({"type": "object"}),
-        |_input| async move {
-            Err(tool::ToolError::Execution(
-                "Unexpected error, try again".to_string(),
-            ))
-        },
+        cassette.interactions.len(),
+        3,
+        "error cassette should have 3 interactions"
     );
 
-    let planned = vec![vec![runner::ToolCall {
-        id: "call_1".to_string(),
-        name: "get_weather".to_string(),
-        input: json!({"city": "San Francisco"}),
-    }]];
+    // Verify the cassette itself has the is_error pattern
+    assert!(
+        cassette_has_error_tool_result(&cassette),
+        "error cassette should contain is_error=true tool_result"
+    );
 
-    let run_error = runner::BetaToolRunner::new(vec![Arc::clone(&failing_tool)])
-        .run_to_completion(planned.clone())
+    let server = MockServer::start().await;
+    mount_cassette_responses(&server, &cassette).await;
+
+    let client = mock_client(&server.uri());
+    let mut runner = BetaToolRunnerBuilder::new(client, "claude-3-7-sonnet-latest", 512)
+        .tool(failing_weather_tool())
+        .messages(vec![json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "Weather in San Francisco?"}]
+        })])
+        .build();
+
+    let result = runner
+        .run_to_completion()
         .await
-        .expect_err("error scenario should return runner error");
-    let stream_events = runner::BetaToolRunner::new(vec![failing_tool])
-        .run_streaming(planned)
-        .collect::<Vec<_>>()
-        .await;
+        .expect("parity error: run_to_completion should succeed");
 
+    // Verify iteration count matches cassette
     assert_eq!(
-        describe_runner_error(&run_error),
-        "tool_execution:Unexpected error, try again"
+        runner.iteration_count(),
+        cassette.interactions.len(),
+        "iteration count should match cassette interaction count (3)"
     );
-    assert_eq!(stream_events.len(), 1);
-    let stream_error = match &stream_events[0] {
-        Err(err) => describe_runner_error(err),
-        Ok(_) => "expected_error_event".to_string(),
-    };
+    assert!(runner.is_completed(), "runner should be completed");
 
-    let success_tool = tool::new_tool(
-        "get_weather",
-        "Get weather",
-        json!({"type": "object"}),
-        |_input| async move {
-            Ok(
-                json!({"assistant_text": "The current weather in San Francisco is sunny with a temperature of 68°F."}),
-            )
-        },
-    );
-    let success_outputs = runner::BetaToolRunner::new(vec![success_tool])
-        .run_to_completion(vec![vec![runner::ToolCall {
-            id: "call_1".to_string(),
-            name: "get_weather".to_string(),
-            input: json!({"city": "San Francisco"}),
-        }]])
-        .await
-        .expect("success path should complete");
-    let assistant_text = success_outputs[0]
-        .result
-        .get("assistant_text")
-        .and_then(Value::as_str)
-        .expect("assistant_text must be present");
-    common::compare_golden(
-        "tool_runner_tool_call_error_assistant",
-        &format!("{assistant_text}\n"),
-    );
-
-    let summary = json!({
-        "cassette": {
-            "interactions": cassette.interactions.len(),
-            "stop_reasons": stop_reasons,
-            "tool_use_count": common::cassette_tool_use_count(&cassette),
-            "has_error_tool_result": common::cassette_has_error_tool_result(&cassette),
-        },
-        "run_to_completion_error": describe_runner_error(&run_error),
-        "streaming_error": stream_error,
-        "success_replay": output_snapshot(&success_outputs),
+    // Verify there was an is_error=true tool_result in the conversation
+    let messages = runner.messages();
+    let has_error_result = messages.iter().any(|m| {
+        m.get("role").and_then(|r| r.as_str()) == Some("user")
+            && m.get("content")
+                .and_then(|c| c.as_array())
+                .map(|blocks| {
+                    blocks.iter().any(|b| {
+                        b.get("type").and_then(|t| t.as_str()) == Some("tool_result")
+                            && b.get("is_error").and_then(|e| e.as_bool()) == Some(true)
+                    })
+                })
+                .unwrap_or(false)
     });
-    common::compare_golden_json("tool_runner_parity_error_path", &summary);
+    assert!(
+        has_error_result,
+        "conversation should contain a tool_result with is_error=true"
+    );
+
+    // Verify the stop reasons match cassette pattern
+    let stop_reasons = cassette_stop_reasons(&cassette);
+    assert_eq!(
+        stop_reasons.last().map(|s| s.as_str()),
+        Some("end_turn"),
+        "last cassette interaction should have end_turn stop_reason"
+    );
+
+    // Verify the final response has end_turn
+    assert_eq!(
+        result
+            .get("stop_reason")
+            .and_then(|s| s.as_str())
+            .expect("result should have stop_reason"),
+        "end_turn",
+        "final response should have end_turn stop_reason after error recovery"
+    );
+
+    // Verify tool_use count from cassette
+    let tool_use_count = cassette_tool_use_count(&cassette);
+    assert_eq!(
+        tool_use_count, 2,
+        "error cassette should have 2 tool_use blocks (first fails, second succeeds)"
+    );
 }

@@ -49,13 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }),
                 &["sentiment", "confidence", "short_summary"],
             ),
-            eager_input_streaming: None,
-            defer_loading: None,
-            strict: None,
-            r#type: None,
-            allowed_callers: vec![],
-            input_examples: vec![],
-            cache_control: None,
+            ..Default::default()
         }],
         tool_choice: Some(ToolChoice::Tool {
             name: tool_name.to_string(),

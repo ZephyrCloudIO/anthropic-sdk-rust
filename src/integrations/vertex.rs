@@ -18,6 +18,7 @@ const VERTEX_MESSAGES_PATH: &str = "/v1/messages";
 const VERTEX_COUNT_TOKENS_PATH: &str = "/v1/messages/count_tokens";
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum VertexError {
     MissingModel,
     MissingProjectId,
@@ -25,6 +26,7 @@ pub enum VertexError {
     Json(serde_json::Error),
     HeaderValue(reqwest::header::InvalidHeaderValue),
     Token(String),
+    Auth(String),
 }
 
 impl Display for VertexError {
@@ -36,6 +38,7 @@ impl Display for VertexError {
             Self::Json(err) => write!(f, "vertex request body JSON error: {err}"),
             Self::HeaderValue(err) => write!(f, "vertex header value is invalid: {err}"),
             Self::Token(msg) => write!(f, "vertex token provider failed: {msg}"),
+            Self::Auth(msg) => write!(f, "vertex authentication failed: {msg}"),
         }
     }
 }
@@ -45,9 +48,11 @@ impl Error for VertexError {
         match self {
             Self::Json(err) => Some(err),
             Self::HeaderValue(err) => Some(err),
-            Self::MissingModel | Self::MissingProjectId | Self::InvalidBody(_) | Self::Token(_) => {
-                None
-            }
+            Self::MissingModel
+            | Self::MissingProjectId
+            | Self::InvalidBody(_)
+            | Self::Token(_)
+            | Self::Auth(_) => None,
         }
     }
 }
@@ -192,6 +197,91 @@ impl VertexMiddleware {
         }
 
         Ok(())
+    }
+}
+
+/// Determine the correct Vertex AI base URL for a region.
+/// The "global" region uses a special URL without a region prefix.
+pub fn vertex_base_url(region: &str) -> String {
+    match region {
+        "global" => "https://aiplatform.googleapis.com".to_string(),
+        "us" => "https://aiplatform.us.rep.googleapis.com".to_string(),
+        "eu" => "https://aiplatform.eu.rep.googleapis.com".to_string(),
+        _ => format!("https://{}-aiplatform.googleapis.com", region),
+    }
+}
+
+/// A [`TokenProvider`] implementation using Google Application Default Credentials
+/// via the `yup-oauth2` crate.
+///
+/// This is available when the `vertex` feature is enabled.
+#[cfg(feature = "vertex")]
+pub struct GoogleDefaultTokenProvider {
+    authenticator: yup_oauth2::authenticator::DefaultAuthenticator,
+}
+
+#[cfg(feature = "vertex")]
+impl GoogleDefaultTokenProvider {
+    /// Create a new provider by discovering Application Default Credentials.
+    ///
+    /// This will check `GOOGLE_APPLICATION_CREDENTIALS` for a service-account key
+    /// file first, then fall back to GCE instance metadata.
+    pub async fn new() -> Result<Self, VertexError> {
+        let opts = yup_oauth2::ApplicationDefaultCredentialsFlowOpts::default();
+
+        let authenticator =
+            match yup_oauth2::ApplicationDefaultCredentialsAuthenticator::builder(opts).await {
+                yup_oauth2::authenticator::ApplicationDefaultCredentialsTypes::InstanceMetadata(
+                    auth,
+                ) => auth
+                    .build()
+                    .await
+                    .map_err(|e| VertexError::Auth(e.to_string()))?,
+                yup_oauth2::authenticator::ApplicationDefaultCredentialsTypes::ServiceAccount(
+                    auth,
+                ) => auth
+                    .build()
+                    .await
+                    .map_err(|e| VertexError::Auth(e.to_string()))?,
+            };
+
+        Ok(Self { authenticator })
+    }
+}
+
+#[cfg(feature = "vertex")]
+impl TokenProvider for GoogleDefaultTokenProvider {
+    fn token<'a>(&'a self) -> Pin<Box<dyn Future<Output = VertexResult<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let scopes = &["https://www.googleapis.com/auth/cloud-platform"];
+            let access_token = self
+                .authenticator
+                .token(scopes)
+                .await
+                .map_err(|e| VertexError::Auth(e.to_string()))?;
+            access_token
+                .token()
+                .map(|t| t.to_string())
+                .ok_or_else(|| VertexError::Auth("no access token returned".to_string()))
+        })
+    }
+}
+
+#[cfg(feature = "vertex")]
+impl VertexMiddleware {
+    /// Create middleware that automatically discovers Google Application Default Credentials.
+    ///
+    /// The base URL is determined by the region: the `"global"` region uses
+    /// `https://aiplatform.googleapis.com`, while all other regions use
+    /// `https://{region}-aiplatform.googleapis.com`.
+    pub async fn with_google_auth(
+        region: impl Into<String>,
+        project_id: impl Into<String>,
+    ) -> Result<Self, VertexError> {
+        let token_provider = GoogleDefaultTokenProvider::new().await?;
+        let region = region.into();
+        let project_id = project_id.into();
+        Ok(Self::new(region, project_id, Arc::new(token_provider)))
     }
 }
 

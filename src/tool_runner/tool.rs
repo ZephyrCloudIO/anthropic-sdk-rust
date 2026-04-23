@@ -11,9 +11,11 @@ pub type ToolFuture = Pin<Box<dyn Future<Output = ToolResult<Value>> + Send>>;
 pub type ToolResult<T> = Result<T, ToolError>;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ToolError {
     InvalidInput(String),
     Execution(String),
+    SchemaError(String),
 }
 
 impl Display for ToolError {
@@ -21,6 +23,7 @@ impl Display for ToolError {
         match self {
             Self::InvalidInput(msg) => write!(f, "invalid tool input: {msg}"),
             Self::Execution(msg) => write!(f, "tool execution failed: {msg}"),
+            Self::SchemaError(msg) => write!(f, "schema error: {msg}"),
         }
     }
 }
@@ -120,4 +123,22 @@ where
             }
         }),
     ))
+}
+
+/// Create a tool from raw JSON schema bytes and a handler function.
+/// This mirrors Go's `NewBetaToolFromBytes`.
+pub fn new_tool_from_bytes(
+    name: impl Into<String>,
+    description: impl Into<String>,
+    schema_bytes: &[u8],
+    handler: impl Fn(serde_json::Value) -> ToolFuture + Send + Sync + 'static,
+) -> Result<Box<dyn BetaTool>, ToolError> {
+    let schema: serde_json::Value =
+        serde_json::from_slice(schema_bytes).map_err(|e| ToolError::SchemaError(e.to_string()))?;
+    Ok(Box::new(DynamicTool {
+        name: name.into(),
+        description: description.into(),
+        input_schema: schema,
+        handler: Arc::new(handler),
+    }))
 }

@@ -1,6 +1,6 @@
 [package]
 name = "anthropic-sdk"
-version = "1.27.1"
+version = "1.38.0"
 edition = "2021"
 rust-version = "1.75"
 
@@ -8,7 +8,8 @@ rust-version = "1.75"
 default = ["rustls"]
 rustls = ["reqwest/rustls-tls"]
 native-tls = ["reqwest/native-tls"]
-bedrock = ["aws-config", "aws-credential-types", "aws-sigv4"]
+aws = ["aws-config", "aws-credential-types", "aws-sigv4", "aws-smithy-runtime-api"]
+bedrock = ["aws"]
 vertex = ["yup-oauth2"]
 
 [dependencies]
@@ -24,6 +25,7 @@ schemars = { version = "0.8", optional = true }
 aws-config = { version = "1", optional = true }
 aws-credential-types = { version = "1", optional = true }
 aws-sigv4 = { version = "1", optional = true }
+aws-smithy-runtime-api = { version = "1", optional = true }
 yup-oauth2 = { version = "11", optional = true }
 base64 = "0.22"
 url = "2"

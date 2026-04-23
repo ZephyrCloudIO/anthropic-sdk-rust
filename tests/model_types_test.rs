@@ -25,7 +25,8 @@ fn model_info_deserializes_go_capabilities_shape() {
                 "low": {"supported": true},
                 "medium": {"supported": true},
                 "high": {"supported": true},
-                "max": {"supported": false}
+                "max": {"supported": false},
+                "xhigh": {"supported": true}
             },
             "image_input": {"supported": true},
             "pdf_input": {"supported": true},
@@ -55,6 +56,7 @@ fn model_info_deserializes_go_capabilities_shape() {
             .supported
     );
     assert!(model.capabilities.effort.medium.supported);
+    assert!(model.capabilities.effort.xhigh.supported);
     assert!(model.capabilities.thinking.types.adaptive.supported);
 }
 
@@ -83,7 +85,8 @@ fn model_info_round_trips_and_preserves_unknown_fields() {
                 "low": {"supported": true},
                 "medium": {"supported": true},
                 "high": {"supported": true},
-                "max": {"supported": true}
+                "max": {"supported": true},
+                "xhigh": {"supported": true}
             },
             "image_input": {"supported": true},
             "pdf_input": {"supported": true},

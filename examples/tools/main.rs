@@ -26,13 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             &["city"],
         ),
-        eager_input_streaming: None,
-        defer_loading: None,
-        strict: None,
-        r#type: None,
-        allowed_callers: vec![],
-        input_examples: vec![],
-        cache_control: None,
+        ..Default::default()
     };
 
     let request = MessageRequest {
@@ -57,7 +51,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     for block in response.content {
         match block {
-            ContentBlock::ToolUse { id, name, input } => {
+            ContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
                 println!("tool call id={id} name={name} input={input}");
             }
             ContentBlock::Text { text, .. } => {

@@ -52,6 +52,7 @@ fn message_request_serializes_extended_go_optional_fields_and_unions() {
                     document_title: Some("Doc".to_owned()),
                     start_char_index: 0,
                     end_char_index: 1,
+                    file_id: None,
                 }],
                 cache_control: Some(CacheControl {
                     kind: "ephemeral".to_owned(),
@@ -59,7 +60,7 @@ fn message_request_serializes_extended_go_optional_fields_and_unions() {
                 }),
             }],
         }],
-        container: Some("container".to_owned()),
+        container: Some(serde_json::Value::String("container".to_owned())),
         inference_geo: Some("us".to_owned()),
         cache_control: Some(CacheControl {
             kind: "ephemeral".to_owned(),
@@ -69,7 +70,9 @@ fn message_request_serializes_extended_go_optional_fields_and_unions() {
             effort: Some(OutputConfigEffort::Low),
             format: Some(JsonOutputFormat {
                 schema: Some(json!({"foo": "bar"})),
+                ..Default::default()
             }),
+            task_budget: None,
         }),
         service_tier: Some(MessageServiceTier::Auto),
         system: Some(SystemPrompt::Blocks(vec![ContentBlock::Text {
@@ -101,6 +104,7 @@ fn message_request_serializes_extended_go_optional_fields_and_unions() {
                 kind: "ephemeral".to_owned(),
                 ttl: Some(CacheControlTtl::Ttl1h),
             }),
+            ..Default::default()
         }],
         stop_sequences: vec!["string".to_owned()],
         ..Default::default()

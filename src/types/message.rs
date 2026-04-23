@@ -1,9 +1,9 @@
-use serde::de::Error as _;
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::types::model::Model;
-use crate::types::shared::{ApiError, Metadata, StopReason, Usage};
+use crate::types::shared::{ApiError, Metadata, RefusalStopDetails, StopReason, Usage};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct MessageRequest {
@@ -11,10 +11,13 @@ pub struct MessageRequest {
     pub max_tokens: u32,
     #[serde(default)]
     pub messages: Vec<MessageInput>,
+    /// Container ID (string) or container configuration (object with id + skills).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub container: Option<String>,
+    pub container: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_geo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<SystemPrompt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +101,13 @@ pub enum Role {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContainerInfo {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     #[serde(rename = "type")]
@@ -110,8 +120,53 @@ pub struct Message {
     pub stop_reason: Option<StopReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_sequence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_details: Option<RefusalStopDetails>,
     #[serde(default)]
     pub usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerInfo>,
+}
+
+impl Message {
+    pub fn parse_output<T>(&self) -> Result<T, StructuredOutputError>
+    where
+        T: DeserializeOwned,
+    {
+        for block in &self.content {
+            if let ContentBlock::Text { text, .. } = block {
+                return serde_json::from_str(text).map_err(StructuredOutputError::Parse);
+            }
+        }
+
+        Err(StructuredOutputError::MissingTextBlock)
+    }
+}
+
+/// Identifies who initiated a tool use (direct user request or server-side tool chain).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CallerIdentity {
+    /// Direct caller from the user's message.
+    DirectCaller {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+    },
+    /// Server-side tool that initiated this tool use.
+    ServerToolCaller {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_name: Option<String>,
+    },
+    /// Server tool caller (version 20260120) with tool_id instead of tool_name.
+    #[serde(rename = "server_tool_caller_20260120")]
+    ServerToolCaller20260120 {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+    },
+    /// Unknown caller type for forward compatibility.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,11 +196,15 @@ pub enum ContentBlock {
         id: String,
         name: String,
         input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerIdentity>,
     },
     ServerToolUse {
         id: String,
         name: String,
         input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerIdentity>,
     },
     SearchResult {
         source: String,
@@ -156,10 +215,14 @@ pub enum ContentBlock {
     WebSearchToolResult {
         tool_use_id: String,
         content: WebSearchToolResultContent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerIdentity>,
     },
     WebFetchToolResult {
         tool_use_id: String,
         content: WebFetchToolResultContent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerIdentity>,
     },
     CodeExecutionToolResult {
         tool_use_id: String,
@@ -484,6 +547,8 @@ pub enum TextCitation {
         document_title: Option<String>,
         start_char_index: usize,
         end_char_index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_id: Option<String>,
     },
     PageLocation {
         cited_text: String,
@@ -492,6 +557,8 @@ pub enum TextCitation {
         document_title: Option<String>,
         start_page_number: usize,
         end_page_number: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_id: Option<String>,
     },
     ContentBlockLocation {
         cited_text: String,
@@ -500,6 +567,8 @@ pub enum TextCitation {
         document_title: Option<String>,
         start_block_index: usize,
         end_block_index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_id: Option<String>,
     },
     WebSearchResultLocation {
         cited_text: String,
@@ -553,7 +622,7 @@ pub enum DocumentSource {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Tool {
     pub name: String,
     pub input_schema: Value,
@@ -573,6 +642,29 @@ pub struct Tool {
     pub input_examples: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_uses: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_location: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_content_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub citations: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_cache: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_memory_mb: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_mode: Option<String>,
+    /// Maximum characters for text editor tool (version 20250728+).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_characters: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -644,6 +736,8 @@ pub struct OutputConfig {
     pub effort: Option<OutputConfigEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<JsonOutputFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_budget: Option<TokenTaskBudget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -653,13 +747,81 @@ pub enum OutputConfigEffort {
     Low,
     Medium,
     High,
+    Xhigh,
     Max,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JsonOutputFormat {
+    /// Type discriminator — always "json_schema" when present.
+    #[serde(rename = "type", default = "JsonOutputFormat::default_type")]
+    pub format_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
+}
+
+impl Default for JsonOutputFormat {
+    fn default() -> Self {
+        Self {
+            format_type: "json_schema".to_string(),
+            schema: None,
+        }
+    }
+}
+
+impl JsonOutputFormat {
+    fn default_type() -> String {
+        "json_schema".to_string()
+    }
+
+    pub fn new(schema: Value) -> Self {
+        Self {
+            schema: Some(schema),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "schemars")]
+    pub fn from_json_schema<T>() -> Self
+    where
+        T: schemars::JsonSchema,
+    {
+        let schema = schemars::schema_for!(T);
+        let schema = serde_json::to_value(schema).unwrap_or(Value::Null);
+        Self::new(crate::util::schema::normalize_schema(&schema))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenTaskBudget {
+    pub total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+    #[serde(rename = "type", default = "TokenTaskBudget::default_type")]
+    pub kind: String,
+}
+
+impl TokenTaskBudget {
+    pub fn new(total: u64) -> Self {
+        Self {
+            total,
+            remaining: None,
+            kind: Self::default_type(),
+        }
+    }
+
+    fn default_type() -> String {
+        "tokens".to_owned()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StructuredOutputError {
+    #[error("structured output response did not contain a text block")]
+    MissingTextBlock,
+    #[error("structured output JSON parse failed: {0}")]
+    Parse(#[from] serde_json::Error),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -685,7 +847,7 @@ pub enum ThinkingConfig {
 #[non_exhaustive]
 pub enum ThinkingDisplay {
     Summarized,
-    Full,
+    Omitted,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -749,6 +911,10 @@ pub struct MessageDelta {
     pub stop_reason: Option<StopReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_sequence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_details: Option<RefusalStopDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerInfo>,
 }
 
 fn serialize_content_blocks_or_string<S>(

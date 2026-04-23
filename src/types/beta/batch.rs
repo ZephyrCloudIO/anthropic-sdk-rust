@@ -84,7 +84,7 @@ pub struct BetaMessageBatchResultItem {
 #[non_exhaustive]
 pub enum BetaMessageBatchResult {
     Succeeded {
-        message: Message,
+        message: Box<Message>,
     },
     Errored {
         #[serde(deserialize_with = "deserialize_batch_error")]
@@ -109,4 +109,14 @@ where
         BatchErrorCompat::Envelope(body) => Ok(body.error),
         BatchErrorCompat::Direct(error) => Ok(error),
     }
+}
+
+/// Response returned when a beta message batch is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BetaDeletedMessageBatch {
+    /// ID of the Message Batch.
+    pub id: String,
+    /// Deleted object type. For Message Batches, this is always "message_batch_deleted".
+    #[serde(rename = "type")]
+    pub object_type: String,
 }
