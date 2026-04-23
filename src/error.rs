@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error(transparent)]
     Api(Box<ApiError>),
@@ -45,6 +46,14 @@ impl ApiError {
 
     pub fn message(&self) -> &str {
         &self.error.message
+    }
+
+    pub fn kind(&self) -> &str {
+        &self.error.kind
+    }
+
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
     }
 }
 

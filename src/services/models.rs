@@ -83,13 +83,24 @@ impl ModelService {
     where
         T: DeserializeOwned,
     {
+        self.get_with_options(model_id, RequestOptions::new()).await
+    }
+
+    pub async fn get_with_options<T>(
+        &self,
+        model_id: impl AsRef<str>,
+        options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/models/{}", model_id.as_ref());
         self.client
             .request_json(
                 reqwest::Method::GET,
                 &path,
                 None,
-                RequestOptions::new(),
+                options,
                 Some("application/json"),
             )
             .await
@@ -102,16 +113,46 @@ impl ModelService {
         self.list_with_params(&ListParams::new()).await
     }
 
+    pub async fn list_with_options<T>(&self, options: RequestOptions) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        self.list_with_params_and_options(&ListParams::new(), options)
+            .await
+    }
+
     pub async fn list_with_params<T>(&self, params: &ListParams) -> Result<T>
     where
         T: DeserializeOwned,
     {
+        self.list_with_params_and_options(params, RequestOptions::new())
+            .await
+    }
+
+    pub async fn list_with_params_and_options<T>(
+        &self,
+        params: &ListParams,
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let mut options = list_options(params);
+        options.headers.extend(extra_options.headers);
+        options.query.extend(extra_options.query);
+        options
+            .removed_headers
+            .extend(extra_options.removed_headers);
+        options.removed_query.extend(extra_options.removed_query);
+        if extra_options.timeout.is_some() {
+            options.timeout = extra_options.timeout;
+        }
         self.client
             .request_json(
                 reqwest::Method::GET,
                 MODELS_LIST_PATH,
                 None,
-                list_options(params),
+                options,
                 Some("application/json"),
             )
             .await

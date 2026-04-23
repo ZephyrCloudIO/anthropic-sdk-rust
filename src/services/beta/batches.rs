@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde::Serialize;
 
-use super::{beta_options, MESSAGE_BATCHES_BETA_HEADER};
+use super::{beta_options, merge_options, MESSAGE_BATCHES_BETA_HEADER};
 use crate::client::{ClientError, ClientInner, RequestOptions, Result};
 use crate::pagination::page::{ListParams, PageError};
 use crate::pagination::{Page, PageFetcher, PageItemStream};
@@ -96,13 +96,31 @@ impl BetaMessageBatchService {
         B: Serialize + ?Sized,
         T: DeserializeOwned,
     {
+        self.create_with_options(params, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn create_with_options<B, T>(
+        &self,
+        params: &B,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
         let body = serde_json::to_value(params).map_err(ClientError::Serialization)?;
+        let options = merge_options(
+            beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+            extra_options,
+        );
         self.client
             .request_json(
                 reqwest::Method::POST,
                 MESSAGE_BATCHES_LIST_PATH,
                 Some(body),
-                beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -116,13 +134,30 @@ impl BetaMessageBatchService {
     where
         T: DeserializeOwned,
     {
+        self.get_with_options(message_batch_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn get_with_options<T>(
+        &self,
+        message_batch_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/messages/batches/{}", message_batch_id.as_ref());
+        let options = merge_options(
+            beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+            extra_options,
+        );
         self.client
             .request_json(
                 reqwest::Method::GET,
                 &path,
                 None,
-                beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -135,6 +170,18 @@ impl BetaMessageBatchService {
         self.list_with_params(&ListParams::new(), betas).await
     }
 
+    pub async fn list_with_options<T>(
+        &self,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        self.list_with_params_and_options(&ListParams::new(), betas, extra_options)
+            .await
+    }
+
     pub async fn list_with_params<T>(
         &self,
         params: &ListParams,
@@ -143,12 +190,26 @@ impl BetaMessageBatchService {
     where
         T: DeserializeOwned,
     {
+        self.list_with_params_and_options(params, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn list_with_params_and_options<T>(
+        &self,
+        params: &ListParams,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let options = merge_options(list_options(params, betas)?, extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,
                 MESSAGE_BATCHES_LIST_PATH,
                 None,
-                list_options(params, betas)?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -205,13 +266,30 @@ impl BetaMessageBatchService {
     where
         T: DeserializeOwned,
     {
+        self.delete_with_options(message_batch_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn delete_with_options<T>(
+        &self,
+        message_batch_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/messages/batches/{}", message_batch_id.as_ref());
+        let options = merge_options(
+            beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+            extra_options,
+        );
         self.client
             .request_json(
                 reqwest::Method::DELETE,
                 &path,
                 None,
-                beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -225,13 +303,30 @@ impl BetaMessageBatchService {
     where
         T: DeserializeOwned,
     {
+        self.cancel_with_options(message_batch_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn cancel_with_options<T>(
+        &self,
+        message_batch_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/messages/batches/{}/cancel", message_batch_id.as_ref());
+        let options = merge_options(
+            beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+            extra_options,
+        );
         self.client
             .request_json(
                 reqwest::Method::POST,
                 &path,
                 None,
-                beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -242,9 +337,20 @@ impl BetaMessageBatchService {
         message_batch_id: impl AsRef<str>,
         betas: &[impl AsRef<str>],
     ) -> Result<reqwest::Response> {
+        self.results_streaming_with_options(message_batch_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn results_streaming_with_options(
+        &self,
+        message_batch_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<reqwest::Response> {
         let path = format!("v1/messages/batches/{}/results", message_batch_id.as_ref());
-        let mut options = beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?;
-        options = options.with_header("accept", "application/x-jsonl")?;
+        let mut base_options = beta_options(betas, Some(MESSAGE_BATCHES_BETA_HEADER))?;
+        base_options = base_options.with_header("accept", "application/x-jsonl")?;
+        let options = merge_options(base_options, extra_options);
 
         self.client
             .request_raw(reqwest::Method::GET, &path, None, options, None)

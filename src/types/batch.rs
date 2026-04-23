@@ -34,6 +34,8 @@ pub struct MessageBatch {
     pub cancel_initiated_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub results_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +86,7 @@ pub struct MessageBatchResultItem {
 #[non_exhaustive]
 pub enum MessageBatchResult {
     Succeeded {
-        message: Message,
+        message: Box<Message>,
     },
     Errored {
         #[serde(deserialize_with = "deserialize_batch_error")]
@@ -109,4 +111,12 @@ where
         BatchErrorCompat::Envelope(body) => Ok(body.error),
         BatchErrorCompat::Direct(error) => Ok(error),
     }
+}
+
+/// Response returned when a message batch is deleted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeletedMessageBatch {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub object_type: String,
 }

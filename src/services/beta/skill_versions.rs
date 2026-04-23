@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::skills::request_multipart_json;
-use super::{beta_options, SKILLS_BETA_HEADER};
+use super::{beta_options, merge_options, SKILLS_BETA_HEADER};
 use crate::client::{ClientError, ClientInner, RequestOptions, Result};
 use crate::pagination::page::PageError;
 use crate::pagination::{Page, PageFetcher, PageItemStream};
@@ -103,6 +103,20 @@ impl BetaSkillVersionService {
     where
         T: DeserializeOwned,
     {
+        self.create_with_options(skill_id, params, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn create_with_options<T>(
+        &self,
+        skill_id: impl AsRef<str>,
+        params: &BetaSkillVersionCreateParams,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let mut form = reqwest::multipart::Form::new();
 
         for file in &params.files {
@@ -118,14 +132,11 @@ impl BetaSkillVersionService {
         }
 
         let path = format!("v1/skills/{}/versions", skill_id.as_ref());
-        request_multipart_json(
-            &self.client,
-            reqwest::Method::POST,
-            &path,
-            form,
+        let options = merge_options(
             beta_options(betas, Some(SKILLS_BETA_HEADER))?,
-        )
-        .await
+            extra_options,
+        );
+        request_multipart_json(&self.client, reqwest::Method::POST, &path, form, options).await
     }
 
     pub async fn get<T>(
@@ -137,17 +148,35 @@ impl BetaSkillVersionService {
     where
         T: DeserializeOwned,
     {
+        self.get_with_options(skill_id, version, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn get_with_options<T>(
+        &self,
+        skill_id: impl AsRef<str>,
+        version: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!(
             "v1/skills/{}/versions/{}",
             skill_id.as_ref(),
             version.as_ref()
+        );
+        let options = merge_options(
+            beta_options(betas, Some(SKILLS_BETA_HEADER))?,
+            extra_options,
         );
         self.client
             .request_json(
                 reqwest::Method::GET,
                 &path,
                 None,
-                beta_options(betas, Some(SKILLS_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -161,6 +190,24 @@ impl BetaSkillVersionService {
             .await
     }
 
+    pub async fn list_with_options<T>(
+        &self,
+        skill_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        self.list_with_params_and_options(
+            skill_id,
+            &BetaSkillVersionListParams::new(),
+            betas,
+            extra_options,
+        )
+        .await
+    }
+
     pub async fn list_with_params<T>(
         &self,
         skill_id: impl AsRef<str>,
@@ -170,14 +217,29 @@ impl BetaSkillVersionService {
     where
         T: DeserializeOwned,
     {
+        self.list_with_params_and_options(skill_id, params, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn list_with_params_and_options<T>(
+        &self,
+        skill_id: impl AsRef<str>,
+        params: &BetaSkillVersionListParams,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/skills/{}/versions", skill_id.as_ref());
         let owned_betas = owned_betas(betas);
+        let options = merge_options(list_options(params, &owned_betas)?, extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,
                 &path,
                 None,
-                list_options(params, &owned_betas)?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -248,17 +310,35 @@ impl BetaSkillVersionService {
     where
         T: DeserializeOwned,
     {
+        self.delete_with_options(skill_id, version, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn delete_with_options<T>(
+        &self,
+        skill_id: impl AsRef<str>,
+        version: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!(
             "v1/skills/{}/versions/{}",
             skill_id.as_ref(),
             version.as_ref()
+        );
+        let options = merge_options(
+            beta_options(betas, Some(SKILLS_BETA_HEADER))?,
+            extra_options,
         );
         self.client
             .request_json(
                 reqwest::Method::DELETE,
                 &path,
                 None,
-                beta_options(betas, Some(SKILLS_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await

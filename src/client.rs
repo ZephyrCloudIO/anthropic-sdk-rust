@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
@@ -10,16 +11,24 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{ConfigError, RequestConfig};
+use crate::error::{ApiError, ErrorDetail};
 use crate::services::{
     BetaService, CompletionService, MessageBatchService, MessageService, ModelService,
 };
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const SDK_VERSION: &str = "1.27.1";
+const SDK_VERSION: &str = "1.38.0";
+
+// The runtime version reflects the Rust toolchain minimum version from Cargo.toml
+const RUST_VERSION: &str = match option_env!("CARGO_PKG_RUST_VERSION") {
+    Some(v) => v,
+    None => "unknown",
+};
 
 pub type Result<T> = std::result::Result<T, ClientError>;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ClientError {
     Config(ConfigError),
     Url(url::ParseError),
@@ -27,7 +36,10 @@ pub enum ClientError {
     Transport(reqwest::Error),
     Serialization(serde_json::Error),
     HeaderValue(reqwest::header::InvalidHeaderValue),
+    InvalidHeader(String),
+    InvalidRequest(String),
     MissingRequestClone,
+    Api(Box<ApiError>),
     HttpStatus { status: StatusCode, body: String },
     Middleware(String),
 }
@@ -41,7 +53,10 @@ impl Display for ClientError {
             Self::Transport(err) => write!(f, "transport error: {err}"),
             Self::Serialization(err) => write!(f, "serialization error: {err}"),
             Self::HeaderValue(err) => write!(f, "invalid header value: {err}"),
+            Self::InvalidHeader(msg) => write!(f, "invalid header: {msg}"),
+            Self::InvalidRequest(msg) => write!(f, "invalid request: {msg}"),
             Self::MissingRequestClone => write!(f, "request body cannot be cloned for retry"),
+            Self::Api(err) => write!(f, "{err}"),
             Self::HttpStatus { status, body } => {
                 write!(f, "api request failed with status {status}: {body}")
             }
@@ -59,7 +74,12 @@ impl StdError for ClientError {
             Self::Transport(err) => Some(err),
             Self::Serialization(err) => Some(err),
             Self::HeaderValue(err) => Some(err),
-            Self::MissingRequestClone | Self::HttpStatus { .. } | Self::Middleware(_) => None,
+            Self::Api(err) => Some(err),
+            Self::InvalidHeader(_)
+            | Self::InvalidRequest(_)
+            | Self::MissingRequestClone
+            | Self::HttpStatus { .. }
+            | Self::Middleware(_) => None,
         }
     }
 }
@@ -92,6 +112,11 @@ impl From<reqwest::header::InvalidHeaderValue> for ClientError {
 pub struct RequestOptions {
     pub headers: HeaderMap,
     pub query: Vec<(String, String)>,
+    pub removed_headers: HashSet<String>,
+    pub removed_query: HashSet<String>,
+    pub timeout: Option<Duration>,
+    /// JSON body field overrides: `(key, Some(value))` sets a field, `(key, None)` deletes it.
+    pub json_overrides: Vec<(String, Option<serde_json::Value>)>,
 }
 
 impl RequestOptions {
@@ -119,6 +144,50 @@ impl RequestOptions {
         let value = HeaderValue::from_str(beta.as_ref())?;
         self.headers.append("anthropic-beta", value);
         Ok(self)
+    }
+
+    /// Append a header value without replacing existing values for the same name.
+    pub fn with_header_add(mut self, name: &str, value: &str) -> Result<Self> {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|e| ClientError::InvalidHeader(e.to_string()))?;
+        let value =
+            HeaderValue::from_str(value).map_err(|e| ClientError::InvalidHeader(e.to_string()))?;
+        self.headers.append(name, value);
+        Ok(self)
+    }
+
+    /// Remove a header by name.
+    pub fn with_header_del(mut self, name: &str) -> Self {
+        if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
+            self.headers.remove(&name);
+            self.removed_headers.insert(name.to_string());
+        }
+        self
+    }
+
+    /// Remove a query parameter by name.
+    pub fn with_query_del(mut self, name: &str) -> Self {
+        self.query.retain(|(k, _)| k != name);
+        self.removed_query.insert(name.to_string());
+        self
+    }
+
+    /// Set a per-request timeout, overriding the client-level timeout.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Set a JSON body field by key (top-level only).
+    pub fn with_json_set(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
+        self.json_overrides.push((key.into(), Some(value)));
+        self
+    }
+
+    /// Delete a JSON body field by key.
+    pub fn with_json_del(mut self, key: impl Into<String>) -> Self {
+        self.json_overrides.push((key.into(), None));
+        self
     }
 }
 
@@ -373,6 +442,68 @@ impl Client {
         self.delete_json(path).await
     }
 
+    pub async fn put_json<B, T>(&self, path: &str, body: &B) -> Result<T>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
+        self.put_json_with_options(path, body, RequestOptions::new())
+            .await
+    }
+
+    pub async fn put_json_with_options<B, T>(
+        &self,
+        path: &str,
+        body: &B,
+        options: RequestOptions,
+    ) -> Result<T>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
+        let body = serde_json::to_value(body)?;
+        self.inner
+            .request_json(
+                Method::PUT,
+                path,
+                Some(body),
+                options,
+                Some("application/json"),
+            )
+            .await
+    }
+
+    pub async fn patch_json<B, T>(&self, path: &str, body: &B) -> Result<T>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
+        self.patch_json_with_options(path, body, RequestOptions::new())
+            .await
+    }
+
+    pub async fn patch_json_with_options<B, T>(
+        &self,
+        path: &str,
+        body: &B,
+        options: RequestOptions,
+    ) -> Result<T>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
+        let body = serde_json::to_value(body)?;
+        self.inner
+            .request_json(
+                Method::PATCH,
+                path,
+                Some(body),
+                options,
+                Some("application/json"),
+            )
+            .await
+    }
+
     pub async fn post_sse<B>(&self, path: &str, body: &B) -> Result<reqwest::Response>
     where
         B: Serialize + ?Sized,
@@ -419,11 +550,11 @@ impl ClientInner {
             .request_raw(method, path, body, options, accept)
             .await?;
         let status = response.status();
+        let headers = response.headers().clone();
         let bytes = response.bytes().await.map_err(ClientError::Transport)?;
 
         if !status.is_success() {
-            let body = String::from_utf8_lossy(&bytes).to_string();
-            return Err(ClientError::HttpStatus { status, body });
+            return Err(api_error_from_parts(status, &headers, &bytes));
         }
 
         serde_json::from_slice(&bytes).map_err(ClientError::Serialization)
@@ -439,51 +570,107 @@ impl ClientInner {
     ) -> Result<reqwest::Response> {
         let url = self.resolve_url(path)?;
 
-        let mut builder = self
-            .config
-            .http_client
-            .request(method, url)
-            .timeout(self.config.timeout);
+        let effective_timeout = options.timeout.unwrap_or(self.config.timeout);
+
+        let mut builder = self.config.http_client.request(method, url);
+
+        // Only set a timeout if non-zero; Duration::ZERO means no timeout (requests can run indefinitely)
+        if effective_timeout != Duration::ZERO {
+            builder = builder.timeout(effective_timeout);
+        }
+
+        // Apply JSON body field overrides (set/delete) before sending
+        let body = if !options.json_overrides.is_empty() {
+            body.map(|mut b| {
+                if let Some(obj) = b.as_object_mut() {
+                    for (key, value) in &options.json_overrides {
+                        match value {
+                            Some(v) => {
+                                obj.insert(key.clone(), v.clone());
+                            }
+                            None => {
+                                obj.remove(key);
+                            }
+                        }
+                    }
+                }
+                b
+            })
+        } else {
+            body
+        };
 
         if let Some(ref payload) = body {
             builder = builder.json(payload);
         }
 
-        builder = builder
-            .query(&self.config.default_query)
-            .query(&options.query);
+        // Filter default_query by removed_query from options
+        let filtered_default_query: Vec<(String, String)> = self
+            .config
+            .default_query
+            .iter()
+            .filter(|(k, _)| !options.removed_query.contains(k))
+            .cloned()
+            .collect();
+
+        builder = builder.query(&filtered_default_query).query(&options.query);
 
         let mut headers = self.config.default_headers.clone();
-        headers.extend(options.headers);
+        // Apply telemetry and auth defaults first, then let user headers override
         apply_telemetry_headers(&mut headers)?;
         apply_auth_headers(&self.config, &mut headers)?;
+
+        // Remove any headers the user explicitly deleted
+        for name in &options.removed_headers {
+            if let Ok(header_name) = HeaderName::from_bytes(name.as_bytes()) {
+                headers.remove(&header_name);
+            }
+        }
+
+        // User-supplied headers override defaults and telemetry
+        headers.extend(options.headers.clone());
 
         if let Some(accept) = accept {
             headers.insert("accept", HeaderValue::from_str(accept)?);
         }
 
-        if self.config.timeout != Duration::ZERO {
-            let timeout_secs = self.config.timeout.as_secs().to_string();
+        if effective_timeout != Duration::ZERO {
+            let timeout_secs = effective_timeout.as_secs().to_string();
             headers.insert("x-stainless-timeout", HeaderValue::from_str(&timeout_secs)?);
         }
 
         builder = builder.headers(headers);
 
         let request = builder.build().map_err(ClientError::BuildRequest)?;
-        self.execute_with_retry(request).await
+        self.execute_with_retry(request, &options).await
     }
 
-    async fn execute_with_retry(&self, request: reqwest::Request) -> Result<reqwest::Response> {
+    async fn execute_with_retry(
+        &self,
+        request: reqwest::Request,
+        request_options: &RequestOptions,
+    ) -> Result<reqwest::Response> {
         let max_retries = self.config.max_retries;
+
+        // If the user explicitly set or removed x-stainless-retry-count, respect that.
+        let user_set_retry_count = request_options
+            .headers
+            .contains_key("x-stainless-retry-count")
+            || request_options
+                .removed_headers
+                .contains("x-stainless-retry-count");
 
         for attempt in 0..=max_retries {
             let mut req = request
                 .try_clone()
                 .ok_or(ClientError::MissingRequestClone)?;
-            req.headers_mut().insert(
-                "x-stainless-retry-count",
-                HeaderValue::from_str(&attempt.to_string())?,
-            );
+
+            if !user_set_retry_count {
+                req.headers_mut().insert(
+                    "x-stainless-retry-count",
+                    HeaderValue::from_str(&attempt.to_string())?,
+                );
+            }
 
             let response = self.execute_with_middlewares(req).await;
 
@@ -527,6 +714,36 @@ impl ClientInner {
         let base = Url::parse(&self.config.base_url)?;
         let trimmed = path.trim_start_matches('/');
         base.join(trimmed).map_err(ClientError::Url)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ApiErrorEnvelope {
+    error: ErrorDetail,
+}
+
+pub(crate) fn api_error_from_parts(
+    status: StatusCode,
+    headers: &HeaderMap,
+    bytes: &[u8],
+) -> ClientError {
+    match serde_json::from_slice::<ApiErrorEnvelope>(bytes) {
+        Ok(envelope) => {
+            let request_id = headers
+                .get("request-id")
+                .or_else(|| headers.get("x-request-id"))
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned);
+            ClientError::Api(Box::new(ApiError::new(
+                status.as_u16(),
+                request_id,
+                envelope.error,
+            )))
+        }
+        Err(_) => ClientError::HttpStatus {
+            status,
+            body: String::from_utf8_lossy(bytes).to_string(),
+        },
     }
 }
 
@@ -736,6 +953,12 @@ fn apply_auth_headers(config: &RequestConfig, headers: &mut HeaderMap) -> Result
 
 fn apply_telemetry_headers(headers: &mut HeaderMap) -> Result<()> {
     headers.insert(
+        reqwest::header::USER_AGENT,
+        format!("Anthropic/Rust {}", SDK_VERSION)
+            .parse()
+            .expect("valid header"),
+    );
+    headers.insert(
         "anthropic-version",
         HeaderValue::from_static(ANTHROPIC_VERSION),
     );
@@ -752,7 +975,7 @@ fn apply_telemetry_headers(headers: &mut HeaderMap) -> Result<()> {
     headers.insert("x-stainless-runtime", HeaderValue::from_static("tokio"));
     headers.insert(
         "x-stainless-runtime-version",
-        HeaderValue::from_static("unknown"),
+        HeaderValue::from_static(RUST_VERSION),
     );
     Ok(())
 }

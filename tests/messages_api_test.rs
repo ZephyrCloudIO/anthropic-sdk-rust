@@ -153,6 +153,7 @@ async fn messages_create_typed_contract_matches_extended_go_optional_fields() {
         "output_config": {
             "effort": "low",
             "format": {
+                "type": "json_schema",
                 "schema": {
                     "foo": "bar"
                 }
@@ -228,7 +229,7 @@ async fn messages_create_typed_contract_matches_extended_go_optional_fields() {
                 cache_control: None,
             }],
         }],
-        container: Some("container-123".to_owned()),
+        container: Some(serde_json::Value::String("container-123".to_owned())),
         inference_geo: Some("us".to_owned()),
         system: Some(SystemPrompt::Blocks(vec![ContentBlock::Text {
             text: "Today's date is 2024-06-01.".to_owned(),
@@ -246,7 +247,9 @@ async fn messages_create_typed_contract_matches_extended_go_optional_fields() {
             effort: Some(OutputConfigEffort::Low),
             format: Some(JsonOutputFormat {
                 schema: Some(json!({"foo": "bar"})),
+                ..Default::default()
             }),
+            task_budget: None,
         }),
         service_tier: Some(MessageServiceTier::Auto),
         thinking: Some(ThinkingConfig::Adaptive {
@@ -270,6 +273,7 @@ async fn messages_create_typed_contract_matches_extended_go_optional_fields() {
                 kind: "ephemeral".to_owned(),
                 ttl: Some(CacheControlTtl::Ttl1h),
             }),
+            ..Default::default()
         }],
         tool_choice: Some(ToolChoice::Auto {
             disable_parallel_tool_use: Some(true),

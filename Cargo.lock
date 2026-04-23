@@ -13,11 +13,12 @@ dependencies = [
 
 [[package]]
 name = "anthropic-sdk"
-version = "1.27.1"
+version = "1.38.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
  "aws-sigv4",
+ "aws-smithy-runtime-api",
  "base64",
  "bytes",
  "eventsource-stream",

@@ -131,3 +131,13 @@ impl BetaFileMultipartUploadRequest {
 pub struct BetaFileRef {
     pub file_id: String,
 }
+
+/// Response returned when a beta file is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BetaDeletedFile {
+    /// ID of the deleted file.
+    pub id: String,
+    /// Deleted object type. For file deletion, this is always "file_deleted".
+    #[serde(rename = "type")]
+    pub object_type: String,
+}

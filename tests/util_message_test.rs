@@ -15,7 +15,9 @@ fn base_message() -> Message {
         model: "claude-sonnet-4-5".into(),
         stop_reason: None,
         stop_sequence: None,
+        stop_details: None,
         usage: Usage::default(),
+        container: None,
     }
 }
 
@@ -49,6 +51,7 @@ fn accumulate_merges_stream_content_and_metadata() {
                     document_title: Some("Doc".to_owned()),
                     start_char_index: 0,
                     end_char_index: 12,
+                    file_id: None,
                 },
             },
         },
@@ -79,6 +82,7 @@ fn accumulate_merges_stream_content_and_metadata() {
                 id: "toolu_123".to_owned(),
                 name: "get_weather".to_owned(),
                 input: json!({}),
+                caller: None,
             },
         },
         MessageStreamEvent::ContentBlockDelta {
@@ -98,6 +102,8 @@ fn accumulate_merges_stream_content_and_metadata() {
             delta: MessageDelta {
                 stop_reason: Some(StopReason::ToolUse),
                 stop_sequence: Some("END".to_owned()),
+                stop_details: None,
+                container: None,
             },
             usage: Usage {
                 output_tokens: Some(42),
@@ -125,7 +131,7 @@ fn accumulate_merges_stream_content_and_metadata() {
         [
             ContentBlock::Text { text, citations, .. },
             ContentBlock::Thinking { thinking, signature },
-            ContentBlock::ToolUse { id, name, input },
+            ContentBlock::ToolUse { id, name, input, .. },
         ] if text == "This is text"
             && citations.len() == 1
             && thinking == "Let me think more"
@@ -163,6 +169,7 @@ fn accumulate_keeps_empty_tool_input_when_delta_is_empty() {
                 id: "toolu_1".to_owned(),
                 name: "noop".to_owned(),
                 input: json!({}),
+                caller: None,
             },
         })
         .expect("content_block_start");
@@ -225,6 +232,7 @@ fn content_block_to_param_preserves_web_search_result_payload() {
             "encrypted_content": "abc123",
             "page_age": "1 day ago"
         }])),
+        caller: None,
     };
 
     let param = block.to_param();

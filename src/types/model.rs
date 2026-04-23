@@ -20,6 +20,7 @@ pub enum Model {
     ClaudeOpus41,
     ClaudeOpus45,
     ClaudeOpus46,
+    ClaudeOpus47,
     ClaudeOpus420250514,
     ClaudeOpus4120250805,
     ClaudeOpus4520251101,
@@ -30,6 +31,7 @@ pub enum Model {
     ClaudeSonnet4520250929,
     ClaudeHaiku45,
     ClaudeHaiku4520251001,
+    ClaudeMythosPreview,
     Other(String),
 }
 
@@ -55,6 +57,7 @@ impl Model {
             "claude-opus-4-1" => Some(Self::ClaudeOpus41),
             "claude-opus-4-5" => Some(Self::ClaudeOpus45),
             "claude-opus-4-6" => Some(Self::ClaudeOpus46),
+            "claude-opus-4-7" => Some(Self::ClaudeOpus47),
             "claude-opus-4-20250514" => Some(Self::ClaudeOpus420250514),
             "claude-opus-4-1-20250805" => Some(Self::ClaudeOpus4120250805),
             "claude-opus-4-5-20251101" => Some(Self::ClaudeOpus4520251101),
@@ -65,6 +68,7 @@ impl Model {
             "claude-sonnet-4-5-20250929" => Some(Self::ClaudeSonnet4520250929),
             "claude-haiku-4-5" => Some(Self::ClaudeHaiku45),
             "claude-haiku-4-5-20251001" => Some(Self::ClaudeHaiku4520251001),
+            "claude-mythos-preview" => Some(Self::ClaudeMythosPreview),
             _ => None,
         }
     }
@@ -84,6 +88,7 @@ impl Model {
             Self::ClaudeOpus41 => "claude-opus-4-1",
             Self::ClaudeOpus45 => "claude-opus-4-5",
             Self::ClaudeOpus46 => "claude-opus-4-6",
+            Self::ClaudeOpus47 => "claude-opus-4-7",
             Self::ClaudeOpus420250514 => "claude-opus-4-20250514",
             Self::ClaudeOpus4120250805 => "claude-opus-4-1-20250805",
             Self::ClaudeOpus4520251101 => "claude-opus-4-5-20251101",
@@ -94,6 +99,7 @@ impl Model {
             Self::ClaudeSonnet4520250929 => "claude-sonnet-4-5-20250929",
             Self::ClaudeHaiku45 => "claude-haiku-4-5",
             Self::ClaudeHaiku4520251001 => "claude-haiku-4-5-20251001",
+            Self::ClaudeMythosPreview => "claude-mythos-preview",
             Self::Other(value) => value.as_str(),
         }
     }
@@ -244,6 +250,8 @@ pub struct ModelEffortCapability {
     pub medium: ModelCapabilitySupport,
     #[serde(default)]
     pub supported: bool,
+    #[serde(default)]
+    pub xhigh: ModelCapabilitySupport,
     #[serde(default, flatten)]
     pub extra: Map<String, Value>,
 }
@@ -341,10 +349,12 @@ mod tests {
             ("claude-4-opus-20250514", Model::Claude4Opus20250514),
             ("claude-opus-4-20250514", Model::ClaudeOpus420250514),
             ("claude-opus-4-5", Model::ClaudeOpus45),
+            ("claude-opus-4-7", Model::ClaudeOpus47),
             ("claude-sonnet-4-5", Model::ClaudeSonnet45),
             ("claude-sonnet-4-6", Model::ClaudeSonnet46),
             ("claude-haiku-4-5", Model::ClaudeHaiku45),
             ("claude-haiku-4-5-20251001", Model::ClaudeHaiku4520251001),
+            ("claude-mythos-preview", Model::ClaudeMythosPreview),
         ];
 
         for (raw, expected) in cases {

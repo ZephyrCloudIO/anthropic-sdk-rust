@@ -3,6 +3,10 @@ use anthropic_sdk::types::shared::StopReason;
 use futures::{stream, StreamExt};
 use serde::Deserialize;
 
+mod error {
+    pub use anthropic_sdk::error::*;
+}
+
 #[path = "../src/streaming/jsonl.rs"]
 mod jsonl;
 #[path = "../src/streaming/sse.rs"]

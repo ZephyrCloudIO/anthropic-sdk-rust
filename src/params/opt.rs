@@ -1,6 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Opt<T> {
     #[default]
     Omitted,
@@ -35,6 +36,27 @@ impl<T> Opt<T> {
             Self::Value(value) => Opt::Value(f(value)),
         }
     }
+
+    /// Returns `true` if this is a `Value(T)` (not null, not omitted).
+    pub const fn is_valid(&self) -> bool {
+        matches!(self, Self::Value(_))
+    }
+
+    /// Returns the inner value if `Value(T)`, otherwise returns the fallback.
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
+            Self::Value(v) => v,
+            _ => fallback,
+        }
+    }
+
+    /// Returns the inner value if `Value(T)`, otherwise returns the result of `f`.
+    pub fn unwrap_or_else(self, f: impl FnOnce() -> T) -> T {
+        match self {
+            Self::Value(v) => v,
+            _ => f(),
+        }
+    }
 }
 
 impl<T> From<T> for Opt<T> {
@@ -48,6 +70,16 @@ impl<T> From<Option<T>> for Opt<T> {
         match value {
             Some(v) => Self::Value(v),
             None => Self::Null,
+        }
+    }
+}
+
+impl<T: std::fmt::Display> std::fmt::Display for Opt<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Opt::Value(v) => write!(f, "{}", v),
+            Opt::Null => write!(f, "null"),
+            Opt::Omitted => write!(f, "<omitted>"),
         }
     }
 }

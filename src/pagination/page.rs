@@ -8,6 +8,7 @@ use std::task::{Context, Poll};
 use futures::Stream;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PaginationDirection {
     BeforeID,
     AfterID,
@@ -114,6 +115,7 @@ impl ListParams {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PageError {
     Callback(String),
 }

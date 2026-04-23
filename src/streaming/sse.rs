@@ -6,6 +6,8 @@ use std::task::{Context, Poll};
 use futures::Stream;
 use serde::de::DeserializeOwned;
 
+use crate::error::{ApiError, ErrorDetail};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
     pub event: Option<String>,
@@ -14,9 +16,12 @@ pub struct SseEvent {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SseError {
     Source(String),
     Json(serde_json::Error),
+    Api(Box<ApiError>),
+    ServerError(String),
 }
 
 impl Display for SseError {
@@ -24,6 +29,8 @@ impl Display for SseError {
         match self {
             Self::Source(msg) => write!(f, "sse source error: {msg}"),
             Self::Json(err) => write!(f, "sse json decode error: {err}"),
+            Self::Api(err) => write!(f, "{err}"),
+            Self::ServerError(msg) => write!(f, "sse server error: {msg}"),
         }
     }
 }
@@ -31,9 +38,22 @@ impl Display for SseError {
 impl Error for SseError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Source(_) => None,
+            Self::Source(_) | Self::ServerError(_) => None,
             Self::Json(err) => Some(err),
+            Self::Api(err) => Some(err),
         }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ApiErrorEnvelope {
+    error: ErrorDetail,
+}
+
+fn sse_error_event(data: &str) -> SseError {
+    match serde_json::from_str::<ApiErrorEnvelope>(data) {
+        Ok(envelope) => SseError::Api(Box::new(ApiError::new(200, None, envelope.error))),
+        Err(_) => SseError::ServerError(data.to_owned()),
     }
 }
 
@@ -177,14 +197,27 @@ where
 
     fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        match std::pin::Pin::new(&mut this.inner).poll_next(cx) {
-            Poll::Ready(Some(Ok(event))) => match serde_json::from_str::<T>(&event.data) {
-                Ok(parsed) => Poll::Ready(Some(Ok(parsed))),
-                Err(err) => Poll::Ready(Some(Err(SseError::Json(err)))),
-            },
-            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
+        loop {
+            match std::pin::Pin::new(&mut this.inner).poll_next(cx) {
+                Poll::Ready(Some(Ok(event))) => {
+                    // Skip ping events
+                    if event.event.as_deref() == Some("ping") {
+                        continue;
+                    }
+                    // Convert error events to stream errors
+                    if event.event.as_deref() == Some("error") {
+                        return Poll::Ready(Some(Err(sse_error_event(&event.data))));
+                    }
+                    // Normal event — deserialize
+                    match serde_json::from_str::<T>(&event.data) {
+                        Ok(parsed) => return Poll::Ready(Some(Ok(parsed))),
+                        Err(err) => return Poll::Ready(Some(Err(SseError::Json(err)))),
+                    }
+                }
+                Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            }
         }
     }
 }

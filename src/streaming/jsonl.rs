@@ -7,6 +7,7 @@ use futures::Stream;
 use serde::de::DeserializeOwned;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum JsonlError {
     Source(String),
     Json(serde_json::Error),

@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{beta_options, FILES_BETA_HEADER};
-use crate::client::{ClientError, ClientInner, RequestOptions, Result};
+use super::{beta_options, merge_options, FILES_BETA_HEADER};
+use crate::client::{api_error_from_parts, ClientError, ClientInner, RequestOptions, Result};
 use crate::config::RequestConfig;
 use crate::pagination::page::{ListParams, PageError};
 use crate::pagination::{Page, PageFetcher, PageItemStream};
@@ -141,6 +141,18 @@ impl BetaFileService {
         self.list_with_params(&ListParams::new(), betas).await
     }
 
+    pub async fn list_with_options<T>(
+        &self,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        self.list_with_params_and_options(&ListParams::new(), betas, extra_options)
+            .await
+    }
+
     pub async fn list_with_params<T>(
         &self,
         params: &ListParams,
@@ -149,12 +161,26 @@ impl BetaFileService {
     where
         T: DeserializeOwned,
     {
+        self.list_with_params_and_options(params, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn list_with_params_and_options<T>(
+        &self,
+        params: &ListParams,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let options = merge_options(list_options(params, betas)?, extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,
                 FILES_PATH,
                 None,
-                list_options(params, betas)?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -208,13 +234,27 @@ impl BetaFileService {
     where
         T: DeserializeOwned,
     {
+        self.delete_with_options(file_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn delete_with_options<T>(
+        &self,
+        file_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/files/{}", file_id.as_ref());
+        let options = merge_options(beta_options(betas, Some(FILES_BETA_HEADER))?, extra_options);
         self.client
             .request_json(
                 reqwest::Method::DELETE,
                 &path,
                 None,
-                beta_options(betas, Some(FILES_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -225,13 +265,24 @@ impl BetaFileService {
         file_id: impl AsRef<str>,
         betas: &[impl AsRef<str>],
     ) -> Result<reqwest::Response> {
+        self.download_with_options(file_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn download_with_options(
+        &self,
+        file_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<reqwest::Response> {
         let path = format!("v1/files/{}/content", file_id.as_ref());
+        let options = merge_options(beta_options(betas, Some(FILES_BETA_HEADER))?, extra_options);
         self.client
             .request_raw(
                 reqwest::Method::GET,
                 &path,
                 None,
-                beta_options(betas, Some(FILES_BETA_HEADER))?,
+                options,
                 Some("application/binary"),
             )
             .await
@@ -245,13 +296,27 @@ impl BetaFileService {
     where
         T: DeserializeOwned,
     {
+        self.get_metadata_with_options(file_id, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn get_metadata_with_options<T>(
+        &self,
+        file_id: impl AsRef<str>,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let path = format!("v1/files/{}", file_id.as_ref());
+        let options = merge_options(beta_options(betas, Some(FILES_BETA_HEADER))?, extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,
                 &path,
                 None,
-                beta_options(betas, Some(FILES_BETA_HEADER))?,
+                options,
                 Some("application/json"),
             )
             .await
@@ -262,8 +327,22 @@ impl BetaFileService {
         B: Serialize + ?Sized,
         T: DeserializeOwned,
     {
+        self.upload_with_options(params, betas, RequestOptions::new())
+            .await
+    }
+
+    pub async fn upload_with_options<B, T>(
+        &self,
+        params: &B,
+        betas: &[impl AsRef<str>],
+        extra_options: RequestOptions,
+    ) -> Result<T>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
         let body = serde_json::to_value(params).map_err(ClientError::Serialization)?;
-        let options = beta_options(betas, Some(FILES_BETA_HEADER))?;
+        let options = merge_options(beta_options(betas, Some(FILES_BETA_HEADER))?, extra_options);
         if let Some(payload) = multipart_payload_from_value(&body)? {
             return self.upload_multipart(payload, options).await;
         }
@@ -291,11 +370,11 @@ impl BetaFileService {
             .request_multipart_with_retry(FILES_PATH, payload, options, Some("application/json"))
             .await?;
         let status = response.status();
+        let headers = response.headers().clone();
         let bytes = response.bytes().await.map_err(ClientError::Transport)?;
 
         if !status.is_success() {
-            let body = String::from_utf8_lossy(&bytes).to_string();
-            return Err(ClientError::HttpStatus { status, body });
+            return Err(api_error_from_parts(status, &headers, &bytes));
         }
 
         serde_json::from_slice(&bytes).map_err(ClientError::Serialization)

@@ -1,11 +1,25 @@
-use anthropic_sdk::tool_runner::{new_tool, BetaToolRunner, ToolCall, ToolRunnerEvent};
+use anthropic_sdk::tool_runner::{BetaToolRunnerBuilder, DynamicTool};
 use anthropic_sdk::util::new_tool_schema;
-use futures::StreamExt;
+use anthropic_sdk::Client;
 use serde_json::json;
+use std::sync::Arc;
+
+fn has_api_key() -> bool {
+    std::env::var("ANTHROPIC_API_KEY")
+        .ok()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let echo_tool = new_tool(
+    if !has_api_key() {
+        println!("Set ANTHROPIC_API_KEY to run this example.");
+        println!("Example: export ANTHROPIC_API_KEY=your-key");
+        return Ok(());
+    }
+
+    let echo_tool = DynamicTool::new(
         "echo",
         "Echo input back",
         new_tool_schema(
@@ -15,41 +29,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             &["message"],
         ),
-        |input| async move { Ok(json!({"echo": input})) },
+        Arc::new(|input| Box::pin(async move { Ok(json!({"echo": input})) })),
     );
 
-    let runner = BetaToolRunner::new(vec![echo_tool]).with_max_iterations(2);
-    let planned_calls = vec![
-        vec![ToolCall {
-            id: "c1".to_string(),
-            name: "echo".to_string(),
-            input: json!({"message": "hello"}),
-        }],
-        vec![ToolCall {
-            id: "c2".to_string(),
-            name: "echo".to_string(),
-            input: json!({"message": "world"}),
-        }],
-    ];
+    let client = Client::builder().build();
+    let mut runner = BetaToolRunnerBuilder::new(client, "claude-sonnet-4-5", 1024)
+        .tool(Box::new(echo_tool))
+        .max_iterations(2)
+        .messages(vec![json!({
+            "role": "user",
+            "content": "Echo the message 'hello' using the echo tool."
+        })])
+        .build();
 
-    let mut events = runner.run_streaming(planned_calls);
-    while let Some(event) = events.next().await {
-        match event {
-            Ok(ToolRunnerEvent::ToolResult(output)) => {
-                println!("tool result {} => {}", output.call_id, output.result);
-            }
-            Ok(ToolRunnerEvent::IterationComplete(iteration)) => {
-                println!("iteration {iteration} complete");
-            }
-            Ok(ToolRunnerEvent::MaxIterationsReached) => {
-                println!("max iterations reached");
-            }
-            Err(err) => {
-                eprintln!("runner error: {err}");
-                break;
-            }
-        }
-    }
+    let final_message = runner.run_to_completion().await?;
+    println!(
+        "Final message: {}",
+        serde_json::to_string_pretty(&final_message)?
+    );
 
     Ok(())
 }
