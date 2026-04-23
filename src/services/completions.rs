@@ -140,13 +140,6 @@ fn completion_options(betas: &[String]) -> Result<RequestOptions> {
     Ok(options)
 }
 
-fn merge_completion_options(mut base: RequestOptions, extra: RequestOptions) -> RequestOptions {
-    base.headers.extend(extra.headers);
-    base.query.extend(extra.query);
-    base.removed_headers.extend(extra.removed_headers);
-    base.removed_query.extend(extra.removed_query);
-    if extra.timeout.is_some() {
-        base.timeout = extra.timeout;
-    }
-    base
+fn merge_completion_options(base: RequestOptions, extra: RequestOptions) -> RequestOptions {
+    base.merge(extra)
 }

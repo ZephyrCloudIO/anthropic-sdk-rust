@@ -169,16 +169,7 @@ impl MessageBatchService {
     where
         T: DeserializeOwned,
     {
-        let mut options = list_options(params);
-        options.headers.extend(extra_options.headers);
-        options.query.extend(extra_options.query);
-        options
-            .removed_headers
-            .extend(extra_options.removed_headers);
-        options.removed_query.extend(extra_options.removed_query);
-        if extra_options.timeout.is_some() {
-            options.timeout = extra_options.timeout;
-        }
+        let options = list_options(params).merge(extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,
@@ -289,16 +280,9 @@ impl MessageBatchService {
         extra_options: RequestOptions,
     ) -> Result<reqwest::Response> {
         let path = format!("v1/messages/batches/{}/results", message_batch_id.as_ref());
-        let mut options = RequestOptions::new().with_header("accept", "application/x-jsonl")?;
-        options.headers.extend(extra_options.headers);
-        options.query.extend(extra_options.query);
-        options
-            .removed_headers
-            .extend(extra_options.removed_headers);
-        options.removed_query.extend(extra_options.removed_query);
-        if extra_options.timeout.is_some() {
-            options.timeout = extra_options.timeout;
-        }
+        let options = RequestOptions::new()
+            .with_header("accept", "application/x-jsonl")?
+            .merge(extra_options);
 
         self.client
             .request_raw(reqwest::Method::GET, &path, None, options, None)

@@ -137,16 +137,7 @@ impl ModelService {
     where
         T: DeserializeOwned,
     {
-        let mut options = list_options(params);
-        options.headers.extend(extra_options.headers);
-        options.query.extend(extra_options.query);
-        options
-            .removed_headers
-            .extend(extra_options.removed_headers);
-        options.removed_query.extend(extra_options.removed_query);
-        if extra_options.timeout.is_some() {
-            options.timeout = extra_options.timeout;
-        }
+        let options = list_options(params).merge(extra_options);
         self.client
             .request_json(
                 reqwest::Method::GET,

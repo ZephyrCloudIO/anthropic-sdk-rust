@@ -115,7 +115,7 @@ pub struct RequestOptions {
     pub removed_headers: HashSet<String>,
     pub removed_query: HashSet<String>,
     pub timeout: Option<Duration>,
-    /// JSON body field overrides: `(key, Some(value))` sets a field, `(key, None)` deletes it.
+    /// JSON body field overrides: `(path, Some(value))` sets a field, `(path, None)` deletes it.
     pub json_overrides: Vec<(String, Option<serde_json::Value>)>,
 }
 
@@ -131,7 +131,17 @@ impl RequestOptions {
         Ok(self)
     }
 
+    /// Set a query parameter, replacing existing values for the same name.
     pub fn with_query(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        let key = key.into();
+        self.query.retain(|(existing, _)| existing != &key);
+        self.removed_query.insert(key.clone());
+        self.query.push((key, value.into()));
+        self
+    }
+
+    /// Append a query parameter value without replacing existing values for the same name.
+    pub fn with_query_add(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.query.push((key.into(), value.into()));
         self
     }
@@ -178,15 +188,29 @@ impl RequestOptions {
         self
     }
 
-    /// Set a JSON body field by key (top-level only).
-    pub fn with_json_set(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
-        self.json_overrides.push((key.into(), Some(value)));
+    /// Set a JSON body field by path, e.g. `metadata.user_id` or `tools.0.name`.
+    pub fn with_json_set(mut self, path: impl Into<String>, value: serde_json::Value) -> Self {
+        self.json_overrides.push((path.into(), Some(value)));
         self
     }
 
-    /// Delete a JSON body field by key.
-    pub fn with_json_del(mut self, key: impl Into<String>) -> Self {
-        self.json_overrides.push((key.into(), None));
+    /// Delete a JSON body field by path.
+    pub fn with_json_del(mut self, path: impl Into<String>) -> Self {
+        self.json_overrides.push((path.into(), None));
+        self
+    }
+
+    pub(crate) fn merge(mut self, extra: RequestOptions) -> Self {
+        self.headers.extend(extra.headers);
+        self.query
+            .retain(|(key, _)| !extra.removed_query.contains(key));
+        self.query.extend(extra.query);
+        self.removed_headers.extend(extra.removed_headers);
+        self.removed_query.extend(extra.removed_query);
+        if extra.timeout.is_some() {
+            self.timeout = extra.timeout;
+        }
+        self.json_overrides.extend(extra.json_overrides);
         self
     }
 }
@@ -579,21 +603,10 @@ impl ClientInner {
             builder = builder.timeout(effective_timeout);
         }
 
-        // Apply JSON body field overrides (set/delete) before sending
+        // Apply JSON body field overrides (set/delete) before sending.
         let body = if !options.json_overrides.is_empty() {
             body.map(|mut b| {
-                if let Some(obj) = b.as_object_mut() {
-                    for (key, value) in &options.json_overrides {
-                        match value {
-                            Some(v) => {
-                                obj.insert(key.clone(), v.clone());
-                            }
-                            None => {
-                                obj.remove(key);
-                            }
-                        }
-                    }
-                }
+                apply_json_overrides(&mut b, &options.json_overrides);
                 b
             })
         } else {
@@ -604,16 +617,8 @@ impl ClientInner {
             builder = builder.json(payload);
         }
 
-        // Filter default_query by removed_query from options
-        let filtered_default_query: Vec<(String, String)> = self
-            .config
-            .default_query
-            .iter()
-            .filter(|(k, _)| !options.removed_query.contains(k))
-            .cloned()
-            .collect();
-
-        builder = builder.query(&filtered_default_query).query(&options.query);
+        let query = apply_query_options(&self.config.default_query, &options);
+        builder = builder.query(&query);
 
         let mut headers = self.config.default_headers.clone();
         // Apply telemetry and auth defaults first, then let user headers override
@@ -978,6 +983,210 @@ fn apply_telemetry_headers(headers: &mut HeaderMap) -> Result<()> {
         HeaderValue::from_static(RUST_VERSION),
     );
     Ok(())
+}
+
+fn apply_query_options(
+    default_query: &[(String, String)],
+    options: &RequestOptions,
+) -> Vec<(String, String)> {
+    let mut query: Vec<(String, String)> = default_query
+        .iter()
+        .filter(|(key, _)| !options.removed_query.contains(key))
+        .cloned()
+        .collect();
+
+    for (key, value) in &options.query {
+        query.push((key.clone(), value.clone()));
+    }
+
+    query
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsonPathSegment {
+    Key(String),
+    Index(usize),
+}
+
+fn apply_json_overrides(body: &mut Value, overrides: &[(String, Option<Value>)]) {
+    for (path, value) in overrides {
+        let segments = parse_json_path(path);
+        if segments.is_empty() {
+            continue;
+        }
+
+        match value {
+            Some(value) => set_json_path(body, &segments, value.clone()),
+            None => delete_json_path(body, &segments),
+        }
+    }
+}
+
+fn parse_json_path(path: &str) -> Vec<JsonPathSegment> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut chars = path.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                } else {
+                    current.push(ch);
+                }
+            }
+            '.' => push_json_path_segment(&mut segments, &mut current),
+            '[' => {
+                push_json_path_segment(&mut segments, &mut current);
+                let mut bracket = String::new();
+                for next in chars.by_ref() {
+                    if next == ']' {
+                        break;
+                    }
+                    bracket.push(next);
+                }
+                push_bracket_json_path_segment(&mut segments, bracket.trim());
+            }
+            _ => current.push(ch),
+        }
+    }
+
+    push_json_path_segment(&mut segments, &mut current);
+    segments
+}
+
+fn push_json_path_segment(segments: &mut Vec<JsonPathSegment>, current: &mut String) {
+    if current.is_empty() {
+        return;
+    }
+
+    if let Ok(index) = current.parse::<usize>() {
+        segments.push(JsonPathSegment::Index(index));
+    } else {
+        segments.push(JsonPathSegment::Key(std::mem::take(current)));
+        return;
+    }
+
+    current.clear();
+}
+
+fn push_bracket_json_path_segment(segments: &mut Vec<JsonPathSegment>, segment: &str) {
+    if segment.is_empty() {
+        return;
+    }
+
+    if let Ok(index) = segment.parse::<usize>() {
+        segments.push(JsonPathSegment::Index(index));
+        return;
+    }
+
+    let unquoted = segment
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| {
+            segment
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
+        .unwrap_or(segment);
+
+    segments.push(JsonPathSegment::Key(unquoted.to_string()));
+}
+
+fn set_json_path(body: &mut Value, segments: &[JsonPathSegment], value: Value) {
+    let Some((head, tail)) = segments.split_first() else {
+        *body = value;
+        return;
+    };
+
+    match head {
+        JsonPathSegment::Key(key) => {
+            if !body.is_object() {
+                *body = Value::Object(serde_json::Map::new());
+            }
+
+            let object = body.as_object_mut().expect("body is an object");
+            if tail.is_empty() {
+                object.insert(key.clone(), value);
+                return;
+            }
+
+            let child = object
+                .entry(key.clone())
+                .or_insert_with(|| container_for_json_path_segment(&tail[0]));
+            if child.is_null() {
+                *child = container_for_json_path_segment(&tail[0]);
+            }
+            set_json_path(child, tail, value);
+        }
+        JsonPathSegment::Index(index) => {
+            if !body.is_array() {
+                *body = Value::Array(Vec::new());
+            }
+
+            let array = body.as_array_mut().expect("body is an array");
+            if array.len() <= *index {
+                array.resize_with(*index + 1, || Value::Null);
+            }
+
+            if tail.is_empty() {
+                array[*index] = value;
+                return;
+            }
+
+            if array[*index].is_null() {
+                array[*index] = container_for_json_path_segment(&tail[0]);
+            }
+            set_json_path(&mut array[*index], tail, value);
+        }
+    }
+}
+
+fn delete_json_path(body: &mut Value, segments: &[JsonPathSegment]) {
+    let Some((head, tail)) = segments.split_first() else {
+        return;
+    };
+
+    match head {
+        JsonPathSegment::Key(key) => {
+            let Some(object) = body.as_object_mut() else {
+                return;
+            };
+
+            if tail.is_empty() {
+                object.remove(key);
+                return;
+            }
+
+            if let Some(child) = object.get_mut(key) {
+                delete_json_path(child, tail);
+            }
+        }
+        JsonPathSegment::Index(index) => {
+            let Some(array) = body.as_array_mut() else {
+                return;
+            };
+
+            if *index >= array.len() {
+                return;
+            }
+
+            if tail.is_empty() {
+                array.remove(*index);
+                return;
+            }
+
+            delete_json_path(&mut array[*index], tail);
+        }
+    }
+}
+
+fn container_for_json_path_segment(segment: &JsonPathSegment) -> Value {
+    match segment {
+        JsonPathSegment::Key(_) => Value::Object(serde_json::Map::new()),
+        JsonPathSegment::Index(_) => Value::Array(Vec::new()),
+    }
 }
 
 fn normalized_os() -> String {
